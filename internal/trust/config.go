@@ -45,22 +45,29 @@ func Load(root string) (Config, bool, error) {
 	if err != nil {
 		return Config{}, false, fmt.Errorf("read %s: %w", ConfigRelPath, err)
 	}
+	cfg, err := ParseConfig(content)
+	return cfg, true, err
+}
+
+// ParseConfig decodes and validates configuration bytes, such as the file's
+// content at a base revision.
+func ParseConfig(content []byte) (Config, error) {
 	var cfg Config
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
-		return Config{}, true, fmt.Errorf("parse %s: %w", ConfigRelPath, err)
+		return Config{}, fmt.Errorf("parse %s: %w", ConfigRelPath, err)
 	}
 	if cfg.Version == 0 {
-		return Config{}, true, fmt.Errorf("%s: missing version (want version: %d)", ConfigRelPath, CurrentVersion)
+		return Config{}, fmt.Errorf("%s: missing version (want version: %d)", ConfigRelPath, CurrentVersion)
 	}
 	if cfg.Version != CurrentVersion {
-		return Config{}, true, fmt.Errorf("%s: unsupported version %d (want %d)", ConfigRelPath, cfg.Version, CurrentVersion)
+		return Config{}, fmt.Errorf("%s: unsupported version %d (want %d)", ConfigRelPath, cfg.Version, CurrentVersion)
 	}
 	if err := cfg.Guardrails.Validate(); err != nil {
-		return Config{}, true, fmt.Errorf("%s: %w", ConfigRelPath, err)
+		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
 	}
-	return cfg, true, nil
+	return cfg, nil
 }
 
 // Init writes the default enabled configuration and refuses to replace an

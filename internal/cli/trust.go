@@ -18,26 +18,62 @@ const trustHelp = `gentle-ai trust — Opt-in agent trust layer for a project
 USAGE
   gentle-ai trust init --cwd <project-root>
   gentle-ai trust status --cwd <project-root>
-  gentle-ai trust check --cwd <project-root> [--json]
+  gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json]
+  gentle-ai trust baseline --cwd <project-root> --tighten
 
 COMMANDS
-  init    Create .gentle-ai/trust.yaml with the default enabled configuration
-  status  Report whether the trust layer is enabled for the project
-  check   Run the guardrails over tracked and unignored files; exits non-zero on violations
+  init      Create .gentle-ai/trust.yaml and record existing violations in
+            .gentle-ai/guardrails-baseline.txt
+  status    Report whether the trust layer is enabled for the project
+  check     Run the guardrails over tracked and unignored files; exits non-zero
+            on violations beyond the baseline, baseline growth, or weakened
+            guardrails relative to the base revision
+  baseline  With --tighten, lower the baseline to the violations that remain
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
+  --base-ref <ref>      Revision check compares the baseline and configuration
+                        against (default HEAD; CI passes the pull request base)
   --json                Print the check report as gentle-ai.trust-check/v1 JSON
+  --tighten             Required by baseline: the baseline may only shrink
   --help, -h            Show this help
 
 The trust layer is off unless .gentle-ai/trust.yaml exists and enables it.
-init never replaces an existing configuration. check skips a disabled project.
-Guardrails: no-code-comments, feature-isolation, react-no-use-effect,
-compose-no-side-effects, fastapi-router-no-db; override them under guardrails:
-in .gentle-ai/trust.yaml (disable, feature_roots, custom).
+init never replaces an existing configuration. check skips a disabled project
+unless the base revision had it enabled. Guardrails: no-code-comments,
+feature-isolation, react-no-use-effect, compose-no-side-effects,
+fastapi-router-no-db; override them under guardrails: in .gentle-ai/trust.yaml
+(disable, feature_roots, custom). Relative to the base revision, check reports
+baseline-growth when the baseline adds or raises an entry and
+guardrails-weakened when the configuration disables the layer or a rule,
+removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--json]"
+const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten"
+
+type trustOptions struct {
+	json    bool
+	baseRef string
+	tighten bool
+}
+
+func parseTrustOptions(command string, rest []string) (trustOptions, bool) {
+	var opts trustOptions
+	for i := 0; i < len(rest); i++ {
+		switch {
+		case command == "check" && rest[i] == "--json" && !opts.json:
+			opts.json = true
+		case command == "check" && rest[i] == "--base-ref" && opts.baseRef == "" && i+1 < len(rest) && strings.TrimSpace(rest[i+1]) != "":
+			opts.baseRef = rest[i+1]
+			i++
+		case command == "baseline" && rest[i] == "--tighten" && !opts.tighten:
+			opts.tighten = true
+		default:
+			return opts, false
+		}
+	}
+	return opts, true
+}
 
 // RunTrust dispatches the trust command family.
 func RunTrust(args []string, stdout io.Writer) error {
@@ -45,67 +81,85 @@ func RunTrust(args []string, stdout io.Writer) error {
 		_, _ = io.WriteString(stdout, trustHelp)
 		return nil
 	}
-	jsonOutput := len(args) == 4 && args[0] == "check" && args[3] == "--json"
-	if (len(args) != 3 && !jsonOutput) || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
+	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
+		return errors.New(trustUsage)
+	}
+	opts, ok := parseTrustOptions(args[0], args[3:])
+	if !ok {
 		return errors.New(trustUsage)
 	}
 	switch args[0] {
-	case "check":
-		root, err := trustProjectRoot(args[2])
-		if err != nil {
-			return err
-		}
-		return runTrustCheck(root, jsonOutput, stdout)
-	case "init":
-		root, err := trustProjectRoot(args[2])
-		if err != nil {
-			return err
-		}
-		path, err := trust.Init(root)
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(stdout, "trust: initialized %s\n", path)
-		return nil
-	case "status":
-		root, err := trustProjectRoot(args[2])
-		if err != nil {
-			return err
-		}
-		cfg, found, err := trust.Load(root)
-		if err != nil {
-			return err
-		}
-		switch {
-		case !found:
-			_, _ = fmt.Fprintf(stdout, "trust: disabled (no %s; run 'gentle-ai trust init --cwd <project-root>')\n", trust.ConfigRelPath)
-		case !cfg.Enabled:
-			_, _ = fmt.Fprintf(stdout, "trust: disabled (%s sets enabled: false)\n", trust.ConfigRelPath)
-		default:
-			_, _ = fmt.Fprintf(stdout, "trust: enabled (%s, version %d)\n", trust.ConfigRelPath, cfg.Version)
-		}
-		return nil
+	case "check", "init", "status", "baseline":
 	default:
 		return errors.New(trustUsage)
 	}
+	root, err := trustProjectRoot(args[2])
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "check":
+		return runTrustCheck(root, opts, stdout)
+	case "baseline":
+		return runTrustBaseline(root, opts, stdout)
+	case "init":
+		return runTrustInit(root, stdout)
+	default:
+		return runTrustStatus(root, stdout)
+	}
 }
 
-type trustCheckReport struct {
-	Schema     string            `json:"schema"`
-	Violations []trust.Violation `json:"violations"`
+func runTrustStatus(root string, stdout io.Writer) error {
+	cfg, found, err := trust.Load(root)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !found:
+		_, _ = fmt.Fprintf(stdout, "trust: disabled (no %s; run 'gentle-ai trust init --cwd <project-root>')\n", trust.ConfigRelPath)
+	case !cfg.Enabled:
+		_, _ = fmt.Fprintf(stdout, "trust: disabled (%s sets enabled: false)\n", trust.ConfigRelPath)
+	default:
+		_, _ = fmt.Fprintf(stdout, "trust: enabled (%s, version %d)\n", trust.ConfigRelPath, cfg.Version)
+	}
+	return nil
 }
 
-func runTrustCheck(root string, jsonOutput bool, stdout io.Writer) error {
+func runTrustInit(root string, stdout io.Writer) error {
+	files, err := trustProjectFiles(root)
+	if err != nil {
+		return err
+	}
+	existing, err := trust.Check(root, trust.Guardrails{}, files)
+	if err != nil {
+		return err
+	}
+	path, err := trust.Init(root)
+	if err != nil {
+		return err
+	}
+	if err := writeTrustBaseline(root, trust.BaselineFrom(existing)); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "trust: initialized %s\n", path)
+	_, _ = fmt.Fprintf(stdout, "trust: baseline recorded %d existing violations in %s\n", len(existing), trust.BaselineRelPath)
+	return nil
+}
+
+func runTrustBaseline(root string, opts trustOptions, stdout io.Writer) error {
+	if !opts.tighten {
+		return fmt.Errorf("trust baseline: the baseline may only shrink; rerun 'gentle-ai trust baseline --cwd %s --tighten'", root)
+	}
 	cfg, found, err := trust.Load(root)
 	if err != nil {
 		return err
 	}
 	if !found || !cfg.Enabled {
-		if jsonOutput {
-			return writeTrustCheckJSON(stdout, nil)
-		}
-		_, _ = io.WriteString(stdout, "trust check: skipped (trust layer disabled)\n")
-		return nil
+		return fmt.Errorf("trust baseline: trust layer disabled; run 'gentle-ai trust init --cwd %s' first", root)
+	}
+	old, err := readTrustBaseline(root)
+	if err != nil {
+		return err
 	}
 	files, err := trustProjectFiles(root)
 	if err != nil {
@@ -115,21 +169,170 @@ func runTrustCheck(root string, jsonOutput bool, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if jsonOutput {
-		if err := writeTrustCheckJSON(stdout, violations); err != nil {
+	tightened := trust.Tighten(old, violations)
+	if err := writeTrustBaseline(root, tightened); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "trust baseline: tightened from %d to %d tolerated violations\n", baselineTotal(old), baselineTotal(tightened))
+	return nil
+}
+
+type trustCheckReport struct {
+	Schema     string            `json:"schema"`
+	Violations []trust.Violation `json:"violations"`
+}
+
+func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
+	cfg, found, err := trust.Load(root)
+	if err != nil {
+		return err
+	}
+	base, err := loadTrustBase(root, opts.baseRef)
+	if err != nil {
+		return err
+	}
+	var meta []trust.Violation
+	if base.configFound && base.config.Enabled {
+		if !found {
+			meta = append(meta, trust.Violation{Path: trust.ConfigRelPath, Rule: trust.RuleGuardrailsWeakened, Message: "trust layer configuration removed"})
+		} else {
+			meta = append(meta, trust.ConfigWeakening(base.config, cfg)...)
+		}
+	}
+	if !found || !cfg.Enabled {
+		if len(meta) == 0 {
+			if opts.json {
+				return writeTrustCheckJSON(stdout, nil)
+			}
+			_, _ = io.WriteString(stdout, "trust check: skipped (trust layer disabled)\n")
+			return nil
+		}
+		return reportTrustCheck(root, opts, stdout, meta, trust.BaselineResult{})
+	}
+	current, err := readTrustBaseline(root)
+	if err != nil {
+		return err
+	}
+	if base.configFound && base.config.Enabled {
+		meta = append(meta, trust.BaselineGrowth(base.baseline, current)...)
+	}
+	files, err := trustProjectFiles(root)
+	if err != nil {
+		return err
+	}
+	violations, err := trust.Check(root, cfg.Guardrails, files)
+	if err != nil {
+		return err
+	}
+	result := trust.ApplyBaseline(violations, current)
+	return reportTrustCheck(root, opts, stdout, append(meta, result.Blocking...), result)
+}
+
+func reportTrustCheck(root string, opts trustOptions, stdout io.Writer, blocking []trust.Violation, result trust.BaselineResult) error {
+	if opts.json {
+		if err := writeTrustCheckJSON(stdout, blocking); err != nil {
 			return err
 		}
-	} else if len(violations) == 0 {
-		_, _ = io.WriteString(stdout, "trust check: 0 guardrail violations\n")
+	} else if len(blocking) == 0 {
+		summary := "trust check: 0 guardrail violations"
+		if result.Baselined > 0 || result.Tightenable > 0 {
+			summary += fmt.Sprintf(" (%d baselined)", result.Baselined)
+		}
+		if result.Tightenable > 0 {
+			summary += fmt.Sprintf("; the baseline can shrink by %d: run 'gentle-ai trust baseline --cwd %s --tighten'", result.Tightenable, root)
+		}
+		_, _ = io.WriteString(stdout, summary+"\n")
 	} else {
-		for _, v := range violations {
+		for _, v := range blocking {
+			if v.Line == 0 {
+				_, _ = fmt.Fprintf(stdout, "%s %s: %s\n", v.Path, v.Rule, v.Message)
+				continue
+			}
 			_, _ = fmt.Fprintf(stdout, "%s:%d %s: %s\n", v.Path, v.Line, v.Rule, v.Message)
 		}
 	}
-	if len(violations) > 0 {
-		return fmt.Errorf("trust check: %d guardrail violations; fix them and rerun 'gentle-ai trust check --cwd %s'", len(violations), root)
+	if len(blocking) > 0 {
+		return fmt.Errorf("trust check: %d guardrail violations; fix them and rerun 'gentle-ai trust check --cwd %s'", len(blocking), root)
 	}
 	return nil
+}
+
+type trustBase struct {
+	configFound bool
+	config      trust.Config
+	baseline    trust.Baseline
+}
+
+// loadTrustBase reads the configuration and baseline at the base revision. A
+// repository without commits has no base, so the first enablement passes.
+func loadTrustBase(root, ref string) (trustBase, error) {
+	explicit := ref != ""
+	if !explicit {
+		ref = "HEAD"
+	}
+	if err := exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", ref+"^{commit}").Run(); err != nil {
+		if explicit {
+			return trustBase{}, fmt.Errorf("trust check: base ref %q is not a commit; rerun 'gentle-ai trust check --cwd %s --base-ref <commit>'", ref, root)
+		}
+		return trustBase{baseline: trust.Baseline{}}, nil
+	}
+	base := trustBase{baseline: trust.Baseline{}}
+	content, found, err := gitShowAt(root, ref, trust.ConfigRelPath)
+	if err != nil || !found {
+		return base, err
+	}
+	cfg, err := trust.ParseConfig(content)
+	if err != nil {
+		return trustBase{}, fmt.Errorf("trust check: %s at %s: %w; rerun 'gentle-ai trust check --cwd %s --base-ref <commit>' with a readable base", trust.ConfigRelPath, ref, err, root)
+	}
+	base.configFound, base.config = true, cfg
+	content, found, err = gitShowAt(root, ref, trust.BaselineRelPath)
+	if err != nil || !found {
+		return base, err
+	}
+	base.baseline, err = trust.ParseBaseline(content)
+	if err != nil {
+		return trustBase{}, fmt.Errorf("trust check: baseline at %s: %w; rerun 'gentle-ai trust check --cwd %s --base-ref <commit>' with a readable base", ref, err, root)
+	}
+	return base, nil
+}
+
+func gitShowAt(root, ref, rel string) ([]byte, bool, error) {
+	if err := exec.Command("git", "-C", root, "cat-file", "-e", ref+":"+rel).Run(); err != nil {
+		return nil, false, nil
+	}
+	content, err := exec.Command("git", "-C", root, "show", ref+":"+rel).Output()
+	if err != nil {
+		return nil, false, fmt.Errorf("trust check: read %s at %s: %w; rerun 'gentle-ai trust check --cwd %s'", rel, ref, err, root)
+	}
+	return content, true, nil
+}
+
+func readTrustBaseline(root string) (trust.Baseline, error) {
+	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(trust.BaselineRelPath)))
+	if errors.Is(err, os.ErrNotExist) {
+		return trust.Baseline{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("trust: read %s: %w; rerun 'gentle-ai trust check --cwd %s'", trust.BaselineRelPath, err, root)
+	}
+	return trust.ParseBaseline(content)
+}
+
+func writeTrustBaseline(root string, b trust.Baseline) error {
+	path := filepath.Join(root, filepath.FromSlash(trust.BaselineRelPath))
+	if err := os.WriteFile(path, b.Format(), 0o644); err != nil {
+		return fmt.Errorf("trust: write %s: %w; rerun 'gentle-ai trust baseline --cwd %s --tighten'", trust.BaselineRelPath, err, root)
+	}
+	return nil
+}
+
+func baselineTotal(b trust.Baseline) int {
+	total := 0
+	for _, count := range b {
+		total += count
+	}
+	return total
 }
 
 func writeTrustCheckJSON(stdout io.Writer, violations []trust.Violation) error {

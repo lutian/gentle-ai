@@ -45,7 +45,7 @@ func TestRunTrustInitThenStatusReportsEnabled(t *testing.T) {
 	if err := RunTrust([]string{"init", "--cwd", root}, &initOut); err != nil {
 		t.Fatalf("RunTrust(init) error = %v", err)
 	}
-	if want := "trust: initialized " + filepath.Join(root, ".gentle-ai", "trust.yaml") + "\n"; initOut.String() != want {
+	if want := "trust: initialized " + filepath.Join(root, ".gentle-ai", "trust.yaml") + "\ntrust: baseline recorded 0 existing violations in .gentle-ai/guardrails-baseline.txt\n"; initOut.String() != want {
 		t.Fatalf("init stdout = %q, want %q", initOut.String(), want)
 	}
 
@@ -234,6 +234,178 @@ func TestRunTrustCheckIgnoresTrackedButDeletedFiles(t *testing.T) {
 
 	if err := RunTrust([]string{"check", "--cwd", root}, &bytes.Buffer{}); err != nil {
 		t.Fatalf("RunTrust(check) error = %v", err)
+	}
+}
+
+func gitRun(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	full := append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)
+	out, err := exec.Command("git", full...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func commitAll(t *testing.T, root, message string) string {
+	t.Helper()
+	gitRun(t, root, "add", "-A")
+	gitRun(t, root, "commit", "-q", "-m", message)
+	return gitRun(t, root, "rev-parse", "HEAD")
+}
+
+func runTrustCapture(args ...string) (string, error) {
+	var out bytes.Buffer
+	err := RunTrust(args, &out)
+	return out.String(), err
+}
+
+func TestRunTrustInitRecordsBaselineThatCheckTolerates(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1 // one\nconst b = 2 // two\n")
+
+	out, err := runTrustCapture("init", "--cwd", root)
+	if err != nil {
+		t.Fatalf("init error = %v", err)
+	}
+	if !strings.Contains(out, "trust: baseline recorded 2 existing violations in .gentle-ai/guardrails-baseline.txt\n") {
+		t.Fatalf("init stdout = %q, want baseline summary", out)
+	}
+	baseline, err := os.ReadFile(filepath.Join(root, ".gentle-ai", "guardrails-baseline.txt"))
+	if err != nil || !strings.Contains(string(baseline), "web/a.ts\tno-code-comments\t2\n") {
+		t.Fatalf("baseline = %q, %v", baseline, err)
+	}
+
+	out, err = runTrustCapture("check", "--cwd", root)
+	if err != nil || out != "trust check: 0 guardrail violations (2 baselined)\n" {
+		t.Fatalf("check = %q, %v; want pass with 2 baselined", out, err)
+	}
+
+	writeProjectFile(t, root, "web/a.ts", "const a = 1 // one\nconst b = 2 // two\nconst c = 3 // three\n")
+	out, err = runTrustCapture("check", "--cwd", root)
+	if err == nil || !strings.Contains(err.Error(), "3 guardrail violations") {
+		t.Fatalf("check error = %v, want the whole grown key (3) blocking", err)
+	}
+	if strings.Count(out, "no-code-comments") != 3 {
+		t.Fatalf("check stdout = %q, want the three lines of the grown key", out)
+	}
+}
+
+func TestRunTrustBaselineTightenOnlyShrinks(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1 // one\nconst b = 2 // two\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, root, "web/a.ts", "const a = 1 // one\nconst b = 2\n")
+
+	out, err := runTrustCapture("check", "--cwd", root)
+	if err != nil || out != "trust check: 0 guardrail violations (1 baselined); the baseline can shrink by 1: run 'gentle-ai trust baseline --cwd "+root+" --tighten'\n" {
+		t.Fatalf("check = %q, %v", out, err)
+	}
+
+	out, err = runTrustCapture("baseline", "--cwd", root, "--tighten")
+	if err != nil || out != "trust baseline: tightened from 2 to 1 tolerated violations\n" {
+		t.Fatalf("tighten = %q, %v", out, err)
+	}
+	baseline, _ := os.ReadFile(filepath.Join(root, ".gentle-ai", "guardrails-baseline.txt"))
+	if !strings.Contains(string(baseline), "web/a.ts\tno-code-comments\t1\n") {
+		t.Fatalf("baseline = %q, want count 1", baseline)
+	}
+
+	if _, err := runTrustCapture("baseline", "--cwd", root); err == nil || !strings.Contains(err.Error(), "--tighten") {
+		t.Fatalf("baseline without --tighten error = %v, want refusal naming --tighten", err)
+	}
+}
+
+func TestRunTrustCheckBlocksBaselineGrowthAgainstHead(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1 // one\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, root, "enable trust")
+
+	writeProjectFile(t, root, "web/b.ts", "const b = 1 // new\n")
+	baselinePath := filepath.Join(root, ".gentle-ai", "guardrails-baseline.txt")
+	content, _ := os.ReadFile(baselinePath)
+	if err := os.WriteFile(baselinePath, append(content, []byte("web/b.ts\tno-code-comments\t1\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runTrustCapture("check", "--cwd", root)
+
+	if err == nil {
+		t.Fatalf("check = %q, want baseline growth to block", out)
+	}
+	if want := ".gentle-ai/guardrails-baseline.txt baseline-growth: the baseline may only shrink: web/b.ts no-code-comments added with 1\n"; !strings.Contains(out, want) {
+		t.Fatalf("check stdout = %q, want %q", out, want)
+	}
+}
+
+func TestRunTrustCheckBlocksWeakenedGuardrailsAgainstHead(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, root, "enable trust")
+
+	enableTrust(t, root, "version: 1\nenabled: true\nguardrails:\n  disable: [react-no-use-effect]\n")
+	out, err := runTrustCapture("check", "--cwd", root)
+	if err == nil || !strings.Contains(out, ".gentle-ai/trust.yaml guardrails-weakened: rule react-no-use-effect disabled\n") {
+		t.Fatalf("check = %q, %v; want weakened rule", out, err)
+	}
+
+	enableTrust(t, root, "version: 1\nenabled: false\n")
+	out, err = runTrustCapture("check", "--cwd", root)
+	if err == nil || !strings.Contains(out, "guardrails-weakened: trust layer disabled (enabled: false)\n") {
+		t.Fatalf("check = %q, %v; want disabling to block instead of skip", out, err)
+	}
+
+	if err := os.Remove(filepath.Join(root, ".gentle-ai", "trust.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runTrustCapture("check", "--cwd", root)
+	if err == nil || !strings.Contains(out, "guardrails-weakened: trust layer configuration removed\n") {
+		t.Fatalf("check = %q, %v; want removal to block", out, err)
+	}
+}
+
+func TestRunTrustCheckBaseRefCatchesCommittedWeakening(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	base := commitAll(t, root, "enable trust")
+	enableTrust(t, root, "version: 1\nenabled: true\nguardrails:\n  disable: [no-code-comments]\n")
+	commitAll(t, root, "weaken")
+
+	if out, err := runTrustCapture("check", "--cwd", root); err != nil {
+		t.Fatalf("check against HEAD = %q, %v; want pass because HEAD already holds the change", out, err)
+	}
+	out, err := runTrustCapture("check", "--cwd", root, "--base-ref", base)
+	if err == nil || !strings.Contains(out, "guardrails-weakened: rule no-code-comments disabled\n") {
+		t.Fatalf("check --base-ref = %q, %v; want weakened rule", out, err)
+	}
+	if _, err := runTrustCapture("check", "--cwd", root, "--base-ref", "no-such-ref"); err == nil || !strings.Contains(err.Error(), "no-such-ref") {
+		t.Fatalf("check with unknown base ref error = %v, want refusal naming the ref", err)
+	}
+}
+
+func TestRunTrustCheckAllowsBootstrapWhenBaseHasNoTrust(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1 // legacy\n")
+	commitAll(t, root, "legacy project")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runTrustCapture("check", "--cwd", root)
+
+	if err != nil || out != "trust check: 0 guardrail violations (1 baselined)\n" {
+		t.Fatalf("check = %q, %v; want bootstrap baseline accepted", out, err)
 	}
 }
 
