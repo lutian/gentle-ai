@@ -25,8 +25,9 @@ var ErrConfigExists = errors.New("trust config already exists")
 // Config is the per-project trust configuration. A project without the file
 // is disabled: the layer is strictly opt-in.
 type Config struct {
-	Version int  `yaml:"version"`
-	Enabled bool `yaml:"enabled"`
+	Version    int        `yaml:"version"`
+	Enabled    bool       `yaml:"enabled"`
+	Guardrails Guardrails `yaml:"guardrails,omitempty"`
 }
 
 // ConfigPath returns the absolute configuration path for a project root.
@@ -55,6 +56,9 @@ func Load(root string) (Config, bool, error) {
 	}
 	if cfg.Version != CurrentVersion {
 		return Config{}, true, fmt.Errorf("%s: unsupported version %d (want %d)", ConfigRelPath, cfg.Version, CurrentVersion)
+	}
+	if err := cfg.Guardrails.Validate(); err != nil {
+		return Config{}, true, fmt.Errorf("%s: %w", ConfigRelPath, err)
 	}
 	return cfg, true, nil
 }

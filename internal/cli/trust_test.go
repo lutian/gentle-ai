@@ -134,6 +134,109 @@ func TestRunTrustRejectsNonRootAndUnknownUsage(t *testing.T) {
 	}
 }
 
+func enableTrust(t *testing.T, root, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, ".gentle-ai"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gentle-ai", "trust.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeProjectFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	abs := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunTrustCheckReportsViolationsAndFails(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\n")
+	writeProjectFile(t, root, "web/Panel.tsx", "useEffect(() => {}, [])\nconst a = 1 // why\n")
+	writeProjectFile(t, root, "node_modules/x/index.js", "useEffect()\n")
+	writeProjectFile(t, root, ".gitignore", "node_modules/\n")
+	var out bytes.Buffer
+
+	err := RunTrust([]string{"check", "--cwd", root}, &out)
+
+	if err == nil || !strings.Contains(err.Error(), "2 guardrail violations") {
+		t.Fatalf("RunTrust(check) error = %v, want 2 guardrail violations", err)
+	}
+	want := "web/Panel.tsx:1 react-no-use-effect: useEffect is banned; derive state or move the effect into an event handler or a data hook\n" +
+		"web/Panel.tsx:2 no-code-comments: explanatory comments are banned; name the code so it explains itself (doc comments on public API are allowed)\n"
+	if out.String() != want {
+		t.Fatalf("stdout = %q, want %q", out.String(), want)
+	}
+}
+
+func TestRunTrustCheckPassesCleanProject(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\n")
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	var out bytes.Buffer
+
+	if err := RunTrust([]string{"check", "--cwd", root}, &out); err != nil {
+		t.Fatalf("RunTrust(check) error = %v", err)
+	}
+
+	if want := "trust check: 0 guardrail violations\n"; out.String() != want {
+		t.Fatalf("stdout = %q, want %q", out.String(), want)
+	}
+}
+
+func TestRunTrustCheckSkipsDisabledProject(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "useEffect()\n")
+	var out bytes.Buffer
+
+	if err := RunTrust([]string{"check", "--cwd", root}, &out); err != nil {
+		t.Fatalf("RunTrust(check) error = %v", err)
+	}
+
+	if want := "trust check: skipped (trust layer disabled)\n"; out.String() != want {
+		t.Fatalf("stdout = %q, want %q", out.String(), want)
+	}
+}
+
+func TestRunTrustCheckJSON(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\nguardrails:\n  disable: [no-code-comments]\n")
+	writeProjectFile(t, root, "app/Screen.kt", "fun s() {\n    LaunchedEffect(Unit) {} // x\n}\n")
+	var out bytes.Buffer
+
+	err := RunTrust([]string{"check", "--cwd", root, "--json"}, &out)
+
+	if err == nil {
+		t.Fatal("RunTrust(check --json) error = nil, want violation failure")
+	}
+	want := `{"schema":"gentle-ai.trust-check/v1","violations":[{"path":"app/Screen.kt","line":2,"rule":"compose-no-side-effects","message":"LaunchedEffect/DisposableEffect are banned in screens; move the effect into the ViewModel"}]}` + "\n"
+	if out.String() != want {
+		t.Fatalf("stdout = %q, want %q", out.String(), want)
+	}
+}
+
+func TestRunTrustCheckIgnoresTrackedButDeletedFiles(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\n")
+	writeProjectFile(t, root, "gone.ts", "export const a = 1\n")
+	if out, err := exec.Command("git", "-C", root, "add", "gone.ts").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, out)
+	}
+	if err := os.Remove(filepath.Join(root, "gone.ts")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RunTrust([]string{"check", "--cwd", root}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("RunTrust(check) error = %v", err)
+	}
+}
+
 func TestRunTrustHelp(t *testing.T) {
 	for _, args := range [][]string{nil, {"--help"}, {"-h"}, {"help"}} {
 		var out bytes.Buffer

@@ -396,6 +396,7 @@ gentle-ai -v
 | `codegraph [--help\|-h]`, `codegraph init [--help\|-h]` | Show local CodeGraph initialization help and exit successfully without initializing an index; other CodeGraph commands are not forwarded | |
 | `trust init --cwd <project-root>` | Opt a project into the agent trust layer by creating `.gentle-ai/trust.yaml` (`version: 1`, `enabled: true`); never replaces an existing file | |
 | `trust status --cwd <project-root>` | Report whether the trust layer is enabled; a project without `.gentle-ai/trust.yaml` is disabled | |
+| `trust check --cwd <project-root> [--json]` | Run the trust guardrails (`no-code-comments`, `feature-isolation`, `react-no-use-effect`, `compose-no-side-effects`, `fastapi-router-no-db`) over tracked and unignored files; prints `path:line rule: message` (or `gentle-ai.trust-check/v1` JSON) and exits non-zero on any violation; a disabled project is skipped. Override per project under `guardrails:` in `.gentle-ai/trust.yaml` with `disable`, `feature_roots`, and `custom` regex rules (ids start with `custom-`) | |
 | `trust [--help\|-h]` | Show local trust help | |
 | `skill-registry list [--json]` | List the resolved, deduplicated skill set | [Skill Registry](skill-registry.md) |
 | `uninstall opencode-plugin <id> [--yes]` | Remove `gentle-logo` or a legacy external plugin registration (`sub-agent-statusline`, `sdd-engram-plugin`) left by older installations | — |
