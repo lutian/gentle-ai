@@ -295,3 +295,35 @@ func TestRunTrustPrePushReportsWhenNoRemoteBaseExists(t *testing.T) {
 		t.Fatalf("pre-push stdout = %q, want prefix %q", out, want)
 	}
 }
+
+func TestRunTrustHooksUninstallNamesASymlinkedHook(t *testing.T) {
+	root := newTrustGitRoot(t)
+	hooks := filepath.Join(root, ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, root, "scripts/pre-commit", "#!/bin/sh\n")
+	if err := os.Symlink(filepath.Join(root, "scripts", "pre-commit"), filepath.Join(hooks, "pre-commit")); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runTrustCapture("hooks", "uninstall", "--cwd", root)
+
+	if err != nil || !strings.HasPrefix(out, "trust hooks: pre-commit is a symlink; remove the trust block from the script it points to\n") {
+		t.Fatalf("uninstall = %q, %v", out, err)
+	}
+}
+
+func TestRunTrustPrePushIgnoresUntrackedFiles(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	local := commitAll(t, root, "enable trust")
+	writeProjectFile(t, root, "notes.txt", "scratch\n")
+
+	if out, err := prePushWithStdin(t, root, "refs/heads/main "+local+" refs/heads/main "+local+"\n"); err != nil {
+		t.Fatalf("pre-push = %q, %v; want an untracked scratch file not to block", out, err)
+	}
+}

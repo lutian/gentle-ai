@@ -129,6 +129,10 @@ func uninstallTrustHooks(root, dir string, stdout io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("trust hooks: read %s: %w; rerun 'gentle-ai trust hooks uninstall --cwd %s'", path, err, root)
 		}
+		if file.symlink {
+			_, _ = fmt.Fprintf(stdout, "trust hooks: %s is a symlink; remove the trust block from the script it points to\n", name)
+			continue
+		}
 		existing, mode := file.content, file.mode
 		switch rest, removed := trust.RemoveHookBlock(existing); {
 		case !removed:
@@ -189,8 +193,12 @@ func runTrustPrePush(root, remote string, stdout io.Writer) error {
 			_, _ = fmt.Fprintf(stdout, "trust pre-push: skipped %s (not checked out; CI checks it)\n", localRef)
 			continue
 		}
-		if dirty, err := gitOutput(root, "status", "--porcelain"); err != nil || dirty != "" {
-			return fmt.Errorf("trust pre-push: uncommitted changes in the work tree, so the files on disk are not the pushed commit; commit or stash them, run 'gentle-ai trust check --cwd %s', and push again", root)
+		dirty, err := gitOutput(root, "status", "--porcelain", "--untracked-files=no")
+		if err != nil {
+			return fmt.Errorf("trust pre-push: git status failed: %w; fix the repository and rerun 'gentle-ai trust check --cwd %s'", err, root)
+		}
+		if dirty != "" {
+			return fmt.Errorf("trust pre-push: uncommitted changes to tracked files, so the files on disk are not the pushed commit; commit or stash them, run 'gentle-ai trust check --cwd %s', and push again", root)
 		}
 		base, known := prePushBase(root, remote, localSHA, remoteSHA)
 		if !known {

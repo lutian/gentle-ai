@@ -36,7 +36,7 @@ COMMANDS
             hooks; refuses non-shell, non-executable, or symlinked hooks)
   pre-push  Read git pre-push refs on stdin and check the checked-out branch
             against the newest commit the remote already has; refuses while
-            the work tree has uncommitted changes
+            tracked files have uncommitted changes
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)

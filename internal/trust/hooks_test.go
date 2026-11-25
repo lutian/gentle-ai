@@ -2,6 +2,9 @@ package trust
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -106,5 +109,58 @@ func TestPrePushBlockGivesStdinBackToTheRestOfTheHook(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("hook = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestMergeHookBlockMovesAnAppendedBlockBeforeTheForeignExit(t *testing.T) {
+	legacy := "#!/bin/sh\nexit 0\n" + hookBlock(HookPreCommit)
+
+	got := mustMerge(t, legacy, HookPreCommit)
+
+	if !strings.HasPrefix(got, "#!/bin/sh\n"+hookBlockStart+"\n") || !strings.HasSuffix(got, "\nexit 0\n") || strings.Count(got, hookBlockStart) != 1 {
+		t.Fatalf("hook = %q, want the old appended block moved right after the shebang", got)
+	}
+}
+
+func TestPrePushHookHandsRefsToTheForeignHookAndCleansUp(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	bin := filepath.Join(dir, "bin")
+	scratch := filepath.Join(dir, "tmp")
+	for _, d := range []string{bin, scratch} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := "#!/bin/sh\ncat > \"" + filepath.Join(dir, "trust-saw") + "\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "gentle-ai"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(dir, "pre-push")
+	foreign := "#!/bin/sh\nwhile read local_ref rest; do echo \"foreign saw $local_ref\"; done\n"
+	if err := os.WriteFile(hook, []byte(mustMerge(t, foreign, HookPrePush)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refs := "refs/heads/main 1111 refs/heads/main 2222\n"
+
+	cmd := exec.Command("sh", hook, "origin", "../remote.git")
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(refs)
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+scratch)
+	out, err := cmd.CombinedOutput()
+
+	if err != nil {
+		t.Fatalf("hook: %v: %s", err, out)
+	}
+	if string(out) != "foreign saw refs/heads/main\n" {
+		t.Fatalf("hook output = %q, want the foreign hook to read the refs", out)
+	}
+	if saw, _ := os.ReadFile(filepath.Join(dir, "trust-saw")); string(saw) != refs {
+		t.Fatalf("trust pre-push read %q, want %q", saw, refs)
+	}
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
+		t.Fatalf("temporary files left behind: %v", left)
 	}
 }

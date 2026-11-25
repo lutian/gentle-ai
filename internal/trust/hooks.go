@@ -73,8 +73,8 @@ func isShellHook(content string) bool {
 
 // MergeHookBlock returns the hook content with the managed block installed:
 // a new hook when content is empty, the block right after the shebang of a
-// foreign shell hook (so its own exit or exec cannot skip the block), or the
-// existing block replaced in place. The pre-push block hands the refs it read
+// foreign shell hook (so its own exit or exec cannot skip the block), moving
+// an existing block there. The pre-push block hands the refs it read
 // back to the rest of the hook on stdin.
 func MergeHookBlock(content string, hook HookName) (string, error) {
 	if strings.TrimSpace(content) == "" {
@@ -84,7 +84,7 @@ func MergeHookBlock(content string, hook HookName) (string, error) {
 		return "", ErrHookNotShell
 	}
 	if start, end, ok := findHookBlock(content); ok {
-		return content[:start] + hookBlock(hook) + content[end:], nil
+		content = content[:start] + content[end:]
 	}
 	shebang, rest, _ := strings.Cut(content, "\n")
 	return shebang + "\n" + hookBlock(hook) + rest, nil
