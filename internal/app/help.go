@@ -20,6 +20,8 @@ COMMANDS
                Missing mappings or unsafe shell config leave config unchanged with guidance.
   codegraph init --cwd <project-root>
                Initialize a project's CodeGraph index; codegraph [init] --help shows local help
+  trust init|status --cwd <project-root>
+               Enable or inspect the opt-in agent trust layer; trust --help shows local help
   skill-registry refresh [--force] [--quiet] [--no-gitignore] [--cwd <project>]
                Rescan disk skills and update the shared index only when bytes change
   skill-registry list [--json] [--cwd <project>]

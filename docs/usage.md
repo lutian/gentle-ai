@@ -394,6 +394,9 @@ gentle-ai -v
 | `review` | Receipt-Driven Development review lifecycle, including `review assess` and `review mode` | [Review Integration](review-integration.md) |
 | `codegraph init --cwd <project-root>` | Validate a project root, initialize its CodeGraph index (used by generated agent guidance), and add `.codegraph/` to the worktree's local Git exclude file | [Components](components.md) |
 | `codegraph [--help\|-h]`, `codegraph init [--help\|-h]` | Show local CodeGraph initialization help and exit successfully without initializing an index; other CodeGraph commands are not forwarded | |
+| `trust init --cwd <project-root>` | Opt a project into the agent trust layer by creating `.gentle-ai/trust.yaml` (`version: 1`, `enabled: true`); never replaces an existing file | |
+| `trust status --cwd <project-root>` | Report whether the trust layer is enabled; a project without `.gentle-ai/trust.yaml` is disabled | |
+| `trust [--help\|-h]` | Show local trust help | |
 | `skill-registry list [--json]` | List the resolved, deduplicated skill set | [Skill Registry](skill-registry.md) |
 | `uninstall opencode-plugin <id> [--yes]` | Remove `gentle-logo` or a legacy external plugin registration (`sub-agent-statusline`, `sdd-engram-plugin`) left by older installations | — |
 
