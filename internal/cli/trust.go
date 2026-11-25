@@ -20,6 +20,8 @@ USAGE
   gentle-ai trust status --cwd <project-root>
   gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json]
   gentle-ai trust baseline --cwd <project-root> --tighten
+  gentle-ai trust hooks <install|uninstall> --cwd <project-root>
+  gentle-ai trust pre-push --cwd <project-root> [--remote <name>]
 
 COMMANDS
   init      Create .gentle-ai/trust.yaml and record existing violations in
@@ -29,6 +31,10 @@ COMMANDS
             on violations beyond the baseline, baseline growth, or weakened
             guardrails relative to the base revision
   baseline  With --tighten, lower the baseline to the violations that remain
+  hooks     Install or remove the trust block in the git pre-commit and
+            pre-push hooks (honors core.hooksPath; keeps existing shell hooks)
+  pre-push  Read git pre-push refs on stdin and check the checked-out branch
+            against the commit the remote already has
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
@@ -36,6 +42,7 @@ OPTIONS
                         against (default HEAD; CI passes the pull request base)
   --json                Print the check report as gentle-ai.trust-check/v1 JSON
   --tighten             Required by baseline: the baseline may only shrink
+  --remote <name>       Remote whose HEAD bases a new branch (default origin)
   --help, -h            Show this help
 
 The trust layer is off unless .gentle-ai/trust.yaml exists and enables it.
@@ -50,12 +57,13 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten"
+const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>]"
 
 type trustOptions struct {
 	json    bool
 	baseRef string
 	tighten bool
+	remote  string
 }
 
 func parseTrustOptions(command string, rest []string) (trustOptions, bool) {
@@ -69,6 +77,9 @@ func parseTrustOptions(command string, rest []string) (trustOptions, bool) {
 			i++
 		case command == "baseline" && rest[i] == "--tighten" && !opts.tighten:
 			opts.tighten = true
+		case command == "pre-push" && rest[i] == "--remote" && opts.remote == "" && i+1 < len(rest) && strings.TrimSpace(rest[i+1]) != "":
+			opts.remote = rest[i+1]
+			i++
 		default:
 			return opts, false
 		}
@@ -82,6 +93,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 		_, _ = io.WriteString(stdout, trustHelp)
 		return nil
 	}
+	if args[0] == "hooks" {
+		return runTrustHooks(args, stdout)
+	}
 	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
 		return errors.New(trustUsage)
 	}
@@ -90,7 +104,7 @@ func RunTrust(args []string, stdout io.Writer) error {
 		return errors.New(trustUsage)
 	}
 	switch args[0] {
-	case "check", "init", "status", "baseline":
+	case "check", "init", "status", "baseline", "pre-push":
 	default:
 		return errors.New(trustUsage)
 	}
@@ -103,6 +117,11 @@ func RunTrust(args []string, stdout io.Writer) error {
 		return runTrustCheck(root, opts, stdout)
 	case "baseline":
 		return runTrustBaseline(root, opts, stdout)
+	case "pre-push":
+		if opts.remote == "" {
+			opts.remote = "origin"
+		}
+		return runTrustPrePush(root, opts.remote, stdout)
 	case "init":
 		return runTrustInit(root, stdout)
 	default:
