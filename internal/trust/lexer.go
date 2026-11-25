@@ -132,18 +132,24 @@ func scanSource(lang language, src string) scannedSource {
 				continue
 			}
 			j := i + 1
+			unterminated := false
 			for j < len(in) && in[j] != c {
 				if in[j] == '\\' && j+1 < len(in) {
 					j += 2
 					continue
 				}
 				if in[j] == '\n' && c != '`' {
+					unterminated = true
 					break
 				}
 				j++
 			}
 			blankRange(i+1, j)
 			countLines(i+1, j)
+			if unterminated {
+				i = j
+				continue
+			}
 			i = j + 1
 			if i > len(in) {
 				i = len(in)

@@ -76,6 +76,23 @@ func TestScanSourceSeparatesCommentsFromCodeOutsideStrings(t *testing.T) {
 	}
 }
 
+func TestScanSourceKeepsLineNumbersAfterUnterminatedStrings(t *testing.T) {
+	src := "const t = <p>Don't stop</p>\nconst u = \"open\nconst v = 1 // first\n// second\n"
+
+	got := scanSource(langTypeScript, src)
+
+	want := []comment{
+		{line: 3, kind: commentLine, text: "// first"},
+		{line: 4, kind: commentLine, text: "// second"},
+	}
+	if !reflect.DeepEqual(got.comments, want) {
+		t.Fatalf("comments = %#v, want %#v", got.comments, want)
+	}
+	if len(got.code) != 5 || strings.TrimRight(got.code[2], " ") != "const v = 1" {
+		t.Fatalf("code = %q, want 5 lines with code intact on line 3", got.code)
+	}
+}
+
 func TestScanSourcePreservesColumns(t *testing.T) {
 	src := "/* a */ import x from \"y\"\n"
 
