@@ -71,6 +71,62 @@ func TestInitRefusesToOverwriteExistingConfig(t *testing.T) {
 	}
 }
 
+func TestLoadReportsFoundButDisabledConfig(t *testing.T) {
+	root := t.TempDir()
+	writeTrustConfig(t, root, "version: 1\nenabled: false\n")
+
+	cfg, found, err := Load(root)
+
+	if err != nil || !found || cfg.Enabled {
+		t.Fatalf("Load() = %+v, %v, %v; want found and disabled", cfg, found, err)
+	}
+}
+
+func TestLoadNamesMissingVersionDistinctly(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing field": "enabled: true\n",
+		"empty file":    "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTrustConfig(t, root, body)
+
+			_, _, err := Load(root)
+
+			if err == nil || !strings.Contains(err.Error(), "missing version") {
+				t.Fatalf("Load() error = %v, want missing version", err)
+			}
+		})
+	}
+}
+
+func TestInitLeavesNoTemporaryFiles(t *testing.T) {
+	root := t.TempDir()
+
+	if _, err := Init(root); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(root, ".gentle-ai"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "trust.yaml" {
+		t.Fatalf(".gentle-ai entries = %v, want only trust.yaml", entries)
+	}
+}
+
+func writeTrustConfig(t *testing.T, root, body string) {
+	t.Helper()
+	dir := filepath.Join(root, ".gentle-ai")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "trust.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLoadRejectsUnknownFieldsAndUnsupportedVersion(t *testing.T) {
 	for name, body := range map[string]string{
 		"unknown field":       "version: 1\nenabled: true\nmerge: auto\n",

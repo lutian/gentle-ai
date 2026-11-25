@@ -50,6 +50,9 @@ func Load(root string) (Config, bool, error) {
 	if err := decoder.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return Config{}, true, fmt.Errorf("parse %s: %w", ConfigRelPath, err)
 	}
+	if cfg.Version == 0 {
+		return Config{}, true, fmt.Errorf("%s: missing version (want version: %d)", ConfigRelPath, CurrentVersion)
+	}
 	if cfg.Version != CurrentVersion {
 		return Config{}, true, fmt.Errorf("%s: unsupported version %d (want %d)", ConfigRelPath, cfg.Version, CurrentVersion)
 	}
@@ -57,25 +60,34 @@ func Load(root string) (Config, bool, error) {
 }
 
 // Init writes the default enabled configuration and refuses to replace an
-// existing file. It returns the written path.
+// existing file. The content is written to a temporary sibling and linked into
+// place, so a failed write never leaves a partial configuration behind.
 func Init(root string) (string, error) {
 	path := ConfigPath(root)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("create %s: %w", filepath.Dir(ConfigRelPath), err)
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, os.ErrExist) {
-		return "", fmt.Errorf("%w: %s", ErrConfigExists, path)
-	}
+	tmp, err := os.CreateTemp(dir, ".trust-*.yaml")
 	if err != nil {
 		return "", fmt.Errorf("create %s: %w", ConfigRelPath, err)
 	}
-	if _, err := fmt.Fprintf(file, "version: %d\nenabled: true\n", CurrentVersion); err != nil {
-		_ = file.Close()
+	defer os.Remove(tmp.Name())
+	if _, err := fmt.Fprintf(tmp, "version: %d\nenabled: true\n", CurrentVersion); err != nil {
+		_ = tmp.Close()
 		return "", fmt.Errorf("write %s: %w", ConfigRelPath, err)
 	}
-	if err := file.Close(); err != nil {
+	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("write %s: %w", ConfigRelPath, err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return "", fmt.Errorf("write %s: %w", ConfigRelPath, err)
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("%w: %s", ErrConfigExists, path)
+		}
+		return "", fmt.Errorf("create %s: %w", ConfigRelPath, err)
 	}
 	return path, nil
 }

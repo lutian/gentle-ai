@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	codeGraphGitTopLevel = defaultCodeGraphGitTopLevel
+	codeGraphGitTopLevel = gitShowTopLevel
 	codeGraphInit        = func(name string, args ...string) error {
 		cmd := exec.Command(name, args...)
 		system.EnsureCommandDir(cmd)
@@ -190,7 +190,7 @@ func pathIsWithin(parent, child string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func defaultCodeGraphGitTopLevel(path string) (string, error) {
+func gitShowTopLevel(path string) (string, error) {
 	output, err := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return "", err

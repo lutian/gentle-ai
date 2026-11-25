@@ -58,6 +58,42 @@ func TestRunTrustInitThenStatusReportsEnabled(t *testing.T) {
 	}
 }
 
+func TestRunTrustStatusReportsExplicitlyDisabledConfig(t *testing.T) {
+	root := newTrustGitRoot(t)
+	if err := os.MkdirAll(filepath.Join(root, ".gentle-ai"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gentle-ai", "trust.yaml"), []byte("version: 1\nenabled: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+
+	if err := RunTrust([]string{"status", "--cwd", root}, &out); err != nil {
+		t.Fatalf("RunTrust(status) error = %v", err)
+	}
+
+	if want := "trust: disabled (.gentle-ai/trust.yaml sets enabled: false)\n"; out.String() != want {
+		t.Fatalf("stdout = %q, want %q", out.String(), want)
+	}
+}
+
+func TestRunTrustStatusFailsWithoutOutputOnMalformedConfig(t *testing.T) {
+	root := newTrustGitRoot(t)
+	if err := os.MkdirAll(filepath.Join(root, ".gentle-ai"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gentle-ai", "trust.yaml"), []byte("version: [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+
+	err := RunTrust([]string{"status", "--cwd", root}, &out)
+
+	if err == nil || out.Len() != 0 {
+		t.Fatalf("RunTrust(status) = %v with stdout %q, want error and no stdout", err, out.String())
+	}
+}
+
 func TestRunTrustInitRefusesSecondRun(t *testing.T) {
 	root := newTrustGitRoot(t)
 	if err := RunTrust([]string{"init", "--cwd", root}, &bytes.Buffer{}); err != nil {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -27,6 +28,8 @@ The trust layer is off unless .gentle-ai/trust.yaml exists and enables it.
 init never replaces an existing configuration.
 `
 
+const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root>"
+
 // RunTrust dispatches the trust command family.
 func RunTrust(args []string, stdout io.Writer) error {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")) {
@@ -34,7 +37,7 @@ func RunTrust(args []string, stdout io.Writer) error {
 		return nil
 	}
 	if len(args) != 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
-		return fmt.Errorf("usage: gentle-ai trust <init|status> --cwd <project-root>")
+		return errors.New(trustUsage)
 	}
 	switch args[0] {
 	case "init":
@@ -67,7 +70,7 @@ func RunTrust(args []string, stdout io.Writer) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("usage: gentle-ai trust <init|status> --cwd <project-root>")
+		return errors.New(trustUsage)
 	}
 }
 
@@ -80,7 +83,7 @@ func trustProjectRoot(candidate string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve project root %q: %w", candidate, err)
 	}
-	gitRoot, err := defaultCodeGraphGitTopLevel(canonical)
+	gitRoot, err := gitShowTopLevel(canonical)
 	if err != nil {
 		return "", fmt.Errorf("%q is not inside a git work tree: %w", candidate, err)
 	}
