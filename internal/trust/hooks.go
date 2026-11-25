@@ -27,18 +27,26 @@ const (
 )
 
 func hookBlock(hook HookName) string {
-	command := `gentle-ai trust check --cwd "$root" || exit 1`
-	if hook == HookPrePush {
-		command = `gentle-ai trust pre-push --cwd "$root" --remote "$1" || exit 1`
+	lines := []string{
+		hookBlockStart,
+		`root="$(git rev-parse --show-toplevel)" || exit 1`,
+		"if ! command -v gentle-ai >/dev/null 2>&1; then",
+		`  echo "gentle-ai trust: gentle-ai is not on PATH; install it or run 'gentle-ai trust hooks uninstall --cwd $root'" >&2`,
+		"  exit 1",
+		"fi",
 	}
-	return hookBlockStart + "\n" +
-		`root="$(git rev-parse --show-toplevel)" || exit 1` + "\n" +
-		"if ! command -v gentle-ai >/dev/null 2>&1; then\n" +
-		`  echo "gentle-ai trust: gentle-ai is not on PATH; install it or run 'gentle-ai trust hooks uninstall --cwd $root'" >&2` + "\n" +
-		"  exit 1\n" +
-		"fi\n" +
-		command + "\n" +
-		hookBlockEnd + "\n"
+	if hook == HookPrePush {
+		lines = append(lines,
+			`trust_refs="$(mktemp)" || exit 1`,
+			`cat > "$trust_refs"`,
+			`gentle-ai trust pre-push --cwd "$root" --remote "$1" < "$trust_refs" || { rm -f "$trust_refs"; exit 1; }`,
+			`exec < "$trust_refs"`,
+			`rm -f "$trust_refs"`,
+		)
+	} else {
+		lines = append(lines, `gentle-ai trust check --cwd "$root" || exit 1`)
+	}
+	return strings.Join(append(lines, hookBlockEnd), "\n") + "\n"
 }
 
 func isShellHook(content string) bool {
@@ -64,8 +72,10 @@ func isShellHook(content string) bool {
 }
 
 // MergeHookBlock returns the hook content with the managed block installed:
-// a new hook when content is empty, the block appended to a foreign shell
-// hook, or the existing block replaced in place.
+// a new hook when content is empty, the block right after the shebang of a
+// foreign shell hook (so its own exit or exec cannot skip the block), or the
+// existing block replaced in place. The pre-push block hands the refs it read
+// back to the rest of the hook on stdin.
 func MergeHookBlock(content string, hook HookName) (string, error) {
 	if strings.TrimSpace(content) == "" {
 		return hookShebang + "\n" + hookBlock(hook), nil
@@ -76,10 +86,8 @@ func MergeHookBlock(content string, hook HookName) (string, error) {
 	if start, end, ok := findHookBlock(content); ok {
 		return content[:start] + hookBlock(hook) + content[end:], nil
 	}
-	if !strings.HasSuffix(content, "\n") {
-		content += "\n"
-	}
-	return content + hookBlock(hook), nil
+	shebang, rest, _ := strings.Cut(content, "\n")
+	return shebang + "\n" + hookBlock(hook) + rest, nil
 }
 
 // RemoveHookBlock strips the managed block and reports whether it was there.

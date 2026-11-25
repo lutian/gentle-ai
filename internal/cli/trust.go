@@ -32,9 +32,11 @@ COMMANDS
             guardrails relative to the base revision
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
-            pre-push hooks (honors core.hooksPath; keeps existing shell hooks)
+            pre-push hooks (honors core.hooksPath; runs before existing shell
+            hooks; refuses non-shell, non-executable, or symlinked hooks)
   pre-push  Read git pre-push refs on stdin and check the checked-out branch
-            against the commit the remote already has
+            against the newest commit the remote already has; refuses while
+            the work tree has uncommitted changes
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
@@ -42,7 +44,7 @@ OPTIONS
                         against (default HEAD; CI passes the pull request base)
   --json                Print the check report as gentle-ai.trust-check/v1 JSON
   --tighten             Required by baseline: the baseline may only shrink
-  --remote <name>       Remote whose HEAD bases a new branch (default origin)
+  --remote <name>       Remote whose tracking refs base a new branch (default origin)
   --help, -h            Show this help
 
 The trust layer is off unless .gentle-ai/trust.yaml exists and enables it.

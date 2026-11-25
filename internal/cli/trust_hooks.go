@@ -55,25 +55,42 @@ func gitHooksDir(root string) (string, error) {
 	return dir, nil
 }
 
-func readHookFile(path string) (string, os.FileMode, error) {
-	info, err := os.Stat(path)
+type hookFile struct {
+	content string
+	mode    os.FileMode
+	exists  bool
+	symlink bool
+}
+
+func readHookFile(path string) (hookFile, error) {
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", 0o755, nil
+		return hookFile{mode: 0o755}, nil
 	}
 	if err != nil {
-		return "", 0, err
+		return hookFile{}, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return hookFile{exists: true, symlink: true}, nil
 	}
 	content, err := os.ReadFile(path)
-	return string(content), info.Mode().Perm() | 0o111, err
+	return hookFile{content: string(content), mode: info.Mode().Perm(), exists: true}, err
 }
 
 func installTrustHooks(root, dir string, stdout io.Writer) error {
 	var plan []plannedHook
 	for _, name := range trust.ManagedHooks {
 		path := filepath.Join(dir, string(name))
-		existing, mode, err := readHookFile(path)
+		file, err := readHookFile(path)
 		if err != nil {
 			return fmt.Errorf("trust hooks: read %s: %w; rerun 'gentle-ai trust hooks install --cwd %s'", path, err, root)
+		}
+		if file.symlink {
+			return fmt.Errorf("trust hooks: %s is a symlink (%s); add the trust block to the script it points to, or replace the link and rerun 'gentle-ai trust hooks install --cwd %s'", name, path, root)
+		}
+		existing, mode := file.content, file.mode
+		if file.exists && mode&0o111 == 0 {
+			return fmt.Errorf("trust hooks: %s is not executable (%s), so git skips it; make it executable with chmod +x and rerun 'gentle-ai trust hooks install --cwd %s'", name, path, root)
 		}
 		merged, err := trust.MergeHookBlock(existing, name)
 		if errors.Is(err, trust.ErrHookNotShell) {
@@ -108,10 +125,11 @@ func installTrustHooks(root, dir string, stdout io.Writer) error {
 func uninstallTrustHooks(root, dir string, stdout io.Writer) error {
 	for _, name := range trust.ManagedHooks {
 		path := filepath.Join(dir, string(name))
-		existing, mode, err := readHookFile(path)
+		file, err := readHookFile(path)
 		if err != nil {
 			return fmt.Errorf("trust hooks: read %s: %w; rerun 'gentle-ai trust hooks uninstall --cwd %s'", path, err, root)
 		}
+		existing, mode := file.content, file.mode
 		switch rest, removed := trust.RemoveHookBlock(existing); {
 		case !removed:
 			_, _ = fmt.Fprintf(stdout, "trust hooks: %s has no trust block\n", name)
@@ -150,7 +168,8 @@ func writeHookFile(path, content string, mode os.FileMode) error {
 }
 
 // runTrustPrePush reads git's pre-push lines and checks the checked-out
-// branch against the commit the remote already has.
+// branch against the newest commit the remote already has. The work tree must
+// match the pushed commit, because check reads the files on disk.
 func runTrustPrePush(root, remote string, stdout io.Writer) error {
 	head, err := gitRevParse(root, "HEAD")
 	if err != nil {
@@ -170,7 +189,14 @@ func runTrustPrePush(root, remote string, stdout io.Writer) error {
 			_, _ = fmt.Fprintf(stdout, "trust pre-push: skipped %s (not checked out; CI checks it)\n", localRef)
 			continue
 		}
-		if err := runTrustCheck(root, trustOptions{baseRef: prePushBase(root, remote, localSHA, remoteSHA)}, stdout); err != nil {
+		if dirty, err := gitOutput(root, "status", "--porcelain"); err != nil || dirty != "" {
+			return fmt.Errorf("trust pre-push: uncommitted changes in the work tree, so the files on disk are not the pushed commit; commit or stash them, run 'gentle-ai trust check --cwd %s', and push again", root)
+		}
+		base, known := prePushBase(root, remote, localSHA, remoteSHA)
+		if !known {
+			_, _ = fmt.Fprintf(stdout, "trust pre-push: %s has none of these commits; checking against the first commit (CI checks the pull request base)\n", remote)
+		}
+		if err := runTrustCheck(root, trustOptions{baseRef: base}, stdout); err != nil {
 			return err
 		}
 	}
@@ -180,14 +206,22 @@ func runTrustPrePush(root, remote string, stdout io.Writer) error {
 	return nil
 }
 
-func prePushBase(root, remote, localSHA, remoteSHA string) string {
+// prePushBase returns the remote's commit when git reports it, otherwise the
+// parent of the oldest pushed commit the remote's tracking refs do not reach.
+// known is false when the remote has none of the history.
+func prePushBase(root, remote, localSHA, remoteSHA string) (string, bool) {
 	if !isZeroSHA(remoteSHA) && exec.Command("git", "-C", root, "cat-file", "-e", remoteSHA+"^{commit}").Run() == nil {
-		return remoteSHA
+		return remoteSHA, true
 	}
-	if base, err := gitOutput(root, "merge-base", localSHA, "refs/remotes/"+remote+"/HEAD"); err == nil {
-		return base
+	unpushed, err := gitOutput(root, "rev-list", "--reverse", localSHA, "--not", "--remotes="+remote)
+	if err != nil || unpushed == "" {
+		return localSHA, err == nil
 	}
-	return ""
+	oldest, _, _ := strings.Cut(unpushed, "\n")
+	if parent, err := gitRevParse(root, oldest+"^"); err == nil {
+		return parent, true
+	}
+	return oldest, false
 }
 
 func gitRevParse(root, ref string) (string, error) {

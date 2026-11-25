@@ -23,8 +23,8 @@ func TestMergeHookBlockCreatesShellHook(t *testing.T) {
 	}
 }
 
-func TestMergeHookBlockAppendsToExistingShellHookOnce(t *testing.T) {
-	existing := "#!/usr/bin/env bash\ngga run || exit 1\n"
+func TestMergeHookBlockRunsBeforeExistingShellHookOnce(t *testing.T) {
+	existing := "#!/usr/bin/env bash\ngga run || exit 1\nexit 0\n"
 
 	once, err := MergeHookBlock(existing, HookPreCommit)
 	if err != nil {
@@ -35,8 +35,8 @@ func TestMergeHookBlockAppendsToExistingShellHookOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !strings.HasPrefix(once, existing) {
-		t.Fatalf("hook = %q, want existing content kept first", once)
+	if !strings.HasPrefix(once, "#!/usr/bin/env bash\n"+hookBlockStart+"\n") || !strings.HasSuffix(once, "gga run || exit 1\nexit 0\n") {
+		t.Fatalf("hook = %q, want the block right after the shebang so a trailing exit cannot skip it", once)
 	}
 	if twice != once {
 		t.Fatalf("second merge = %q, want idempotent %q", twice, once)
@@ -80,7 +80,7 @@ func TestRemoveHookBlockKeepsForeignContent(t *testing.T) {
 func TestPrePushBlockPassesTheRemoteName(t *testing.T) {
 	got := mustMerge(t, "", HookPrePush)
 
-	if !strings.Contains(got, `gentle-ai trust pre-push --cwd "$root" --remote "$1" || exit 1`) {
+	if !strings.Contains(got, `gentle-ai trust pre-push --cwd "$root" --remote "$1" < "$trust_refs"`) {
 		t.Fatalf("hook = %q, want trust pre-push invocation", got)
 	}
 }
@@ -92,4 +92,19 @@ func mustMerge(t *testing.T, existing string, hook HookName) string {
 		t.Fatal(err)
 	}
 	return got
+}
+
+func TestPrePushBlockGivesStdinBackToTheRestOfTheHook(t *testing.T) {
+	got := mustMerge(t, "#!/bin/sh\nwhile read local_ref rest; do echo \"$local_ref\"; done\n", HookPrePush)
+
+	for _, want := range []string{
+		`trust_refs="$(mktemp)" || exit 1`,
+		`cat > "$trust_refs"`,
+		`gentle-ai trust pre-push --cwd "$root" --remote "$1" < "$trust_refs" || { rm -f "$trust_refs"; exit 1; }`,
+		`exec < "$trust_refs"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("hook = %q, want %q", got, want)
+		}
+	}
 }

@@ -43,7 +43,7 @@ func TestRunTrustHooksInstallCreatesExecutableHooksIdempotently(t *testing.T) {
 		}
 	}
 	first, _ := readHook(t, hooks, "pre-push")
-	if !strings.Contains(first, `gentle-ai trust pre-push --cwd "$root" --remote "$1" || exit 1`) {
+	if !strings.Contains(first, `gentle-ai trust pre-push --cwd "$root" --remote "$1" < "$trust_refs"`) {
 		t.Fatalf("pre-push = %q, want trust pre-push invocation with the remote name", first)
 	}
 
@@ -62,14 +62,17 @@ func TestRunTrustHooksInstallKeepsForeignShellHookAndRespectsHooksPath(t *testin
 	gitRun(t, root, "config", "core.hooksPath", ".husky")
 	hooks := filepath.Join(root, ".husky")
 	writeProjectFile(t, root, ".husky/pre-commit", "#!/usr/bin/env bash\ngga run || exit 1\n")
+	if err := os.Chmod(filepath.Join(hooks, "pre-commit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := runTrustCapture("hooks", "install", "--cwd", root); err != nil {
 		t.Fatalf("install error = %v", err)
 	}
 
 	content, _ := readHook(t, hooks, "pre-commit")
-	if !strings.HasPrefix(content, "#!/usr/bin/env bash\ngga run || exit 1\n"+trustBlockStart) {
-		t.Fatalf("pre-commit = %q, want foreign content kept before the block", content)
+	if !strings.HasPrefix(content, "#!/usr/bin/env bash\n"+trustBlockStart) || !strings.HasSuffix(content, "gga run || exit 1\n") {
+		t.Fatalf("pre-commit = %q, want the block first and foreign content kept after it", content)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".git", "hooks", "pre-commit")); !os.IsNotExist(err) {
 		t.Fatalf(".git/hooks/pre-commit stat = %v, want untouched when core.hooksPath is set", err)
@@ -194,5 +197,101 @@ func TestRunTrustPrePushSkipsDeletionsAndRefsNotCheckedOut(t *testing.T) {
 	}
 	if want := "trust pre-push: skipped refs/heads/other (not checked out; CI checks it)\ntrust check: 0 guardrail violations\n"; out != want {
 		t.Fatalf("pre-push stdout = %q, want %q", out, want)
+	}
+}
+
+func TestRunTrustHooksInstallRefusesDisabledAndSymlinkedHooks(t *testing.T) {
+	root := newTrustGitRoot(t)
+	hooks := filepath.Join(root, ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	disabled := filepath.Join(hooks, "pre-commit")
+	if err := os.WriteFile(disabled, []byte("#!/bin/sh\ngga run\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := runTrustCapture("hooks", "install", "--cwd", root)
+	if err == nil || !strings.Contains(err.Error(), "pre-commit is not executable") {
+		t.Fatalf("install error = %v, want refusal for a disabled hook", err)
+	}
+	if info, _ := os.Stat(disabled); info.Mode().Perm()&0o111 != 0 {
+		t.Fatalf("pre-commit mode = %v, want it left disabled", info.Mode())
+	}
+
+	if err := os.Remove(disabled); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(root, "scripts", "pre-commit")
+	writeProjectFile(t, root, "scripts/pre-commit", "#!/bin/sh\ngga run\n")
+	if err := os.Chmod(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, disabled); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = runTrustCapture("hooks", "install", "--cwd", root)
+	if err == nil || !strings.Contains(err.Error(), "pre-commit is a symlink") {
+		t.Fatalf("install error = %v, want refusal for a symlinked hook", err)
+	}
+	if info, _ := os.Lstat(disabled); info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("pre-commit symlink was replaced")
+	}
+}
+
+func TestRunTrustPrePushRefusesUncommittedChanges(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	remote := commitAll(t, root, "enable trust")
+	enableTrust(t, root, "version: 1\nenabled: true\nguardrails:\n  disable: [no-code-comments]\n")
+	local := commitAll(t, root, "weaken")
+	enableTrust(t, root, "version: 1\nenabled: true\n")
+
+	_, err := prePushWithStdin(t, root, "refs/heads/main "+local+" refs/heads/main "+remote+"\n")
+
+	if err == nil || !strings.Contains(err.Error(), "uncommitted changes") || !strings.Contains(err.Error(), "gentle-ai trust check --cwd") {
+		t.Fatalf("pre-push error = %v, want refusal while the work tree differs from the pushed commit", err)
+	}
+}
+
+func TestRunTrustPrePushBasesNewBranchOnTheRemoteTrackingRefs(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	pushed := commitAll(t, root, "enable trust")
+	gitRun(t, root, "update-ref", "refs/remotes/origin/main", pushed)
+	enableTrust(t, root, "version: 1\nenabled: true\nguardrails:\n  disable: [no-code-comments]\n")
+	commitAll(t, root, "weaken")
+	writeProjectFile(t, root, "web/b.ts", "export const b = 1\n")
+	local := commitAll(t, root, "unrelated")
+
+	out, err := prePushWithStdin(t, root, "refs/heads/feature "+local+" refs/heads/feature "+zeroSHA+"\n")
+
+	if err == nil || !strings.Contains(out, "guardrails-weakened: rule no-code-comments disabled\n") {
+		t.Fatalf("pre-push = %q, %v; want a new branch based on the remote's known commits", out, err)
+	}
+}
+
+func TestRunTrustPrePushReportsWhenNoRemoteBaseExists(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	local := commitAll(t, root, "enable trust")
+
+	out, err := prePushWithStdin(t, root, "refs/heads/main "+local+" refs/heads/main "+zeroSHA+"\n")
+
+	if err != nil {
+		t.Fatalf("pre-push error = %v", err)
+	}
+	if want := "trust pre-push: origin has none of these commits; checking against the first commit (CI checks the pull request base)\n"; !strings.HasPrefix(out, want) {
+		t.Fatalf("pre-push stdout = %q, want prefix %q", out, want)
 	}
 }
