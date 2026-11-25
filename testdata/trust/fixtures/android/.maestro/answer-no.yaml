@@ -1,0 +1,15 @@
+appId: dev.gentleai.trustfixture
+---
+- launchApp:
+    clearState: true
+- assertVisible:
+    id: "yes-count"
+    text: "Yes: 0"
+- tapOn:
+    id: "no-button"
+- assertVisible:
+    id: "no-count"
+    text: "No: 1"
+- assertVisible:
+    id: "yes-count"
+    text: "Yes: 0"

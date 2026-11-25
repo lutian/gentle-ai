@@ -1,0 +1,7 @@
+services:
+  web:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./site:/usr/share/nginx/html:ro
+    ports:
+      - "${TRUST_WEB_PORT:-8080}:80"
