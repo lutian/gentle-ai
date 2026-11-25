@@ -43,7 +43,8 @@ init never replaces an existing configuration. check skips a disabled project
 unless the base revision had it enabled. Guardrails: no-code-comments,
 feature-isolation, react-no-use-effect, compose-no-side-effects,
 fastapi-router-no-db; override them under guardrails: in .gentle-ai/trust.yaml
-(disable, feature_roots, custom). Relative to the base revision, check reports
+(disable, feature_roots, custom). Files over 1 MiB or containing NUL bytes
+are not checked. Relative to the base revision, check reports
 baseline-growth when the baseline adds or raises an entry and
 guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
@@ -139,7 +140,8 @@ func runTrustInit(root string, stdout io.Writer) error {
 		return err
 	}
 	if err := writeTrustBaseline(root, trust.BaselineFrom(existing)); err != nil {
-		return err
+		_ = os.Remove(path)
+		return fmt.Errorf("trust init: %w; %s was removed, rerun 'gentle-ai trust init --cwd %s'", err, trust.ConfigRelPath, root)
 	}
 	_, _ = fmt.Fprintf(stdout, "trust: initialized %s\n", path)
 	_, _ = fmt.Fprintf(stdout, "trust: baseline recorded %d existing violations in %s\n", len(existing), trust.BaselineRelPath)
@@ -319,10 +321,30 @@ func readTrustBaseline(root string) (trust.Baseline, error) {
 	return trust.ParseBaseline(content)
 }
 
+// writeTrustBaseline renames a temporary sibling into place, so a symlink at
+// the baseline path is replaced rather than followed.
 func writeTrustBaseline(root string, b trust.Baseline) error {
 	path := filepath.Join(root, filepath.FromSlash(trust.BaselineRelPath))
-	if err := os.WriteFile(path, b.Format(), 0o644); err != nil {
+	fail := func(err error) error {
 		return fmt.Errorf("trust: write %s: %w; rerun 'gentle-ai trust baseline --cwd %s --tighten'", trust.BaselineRelPath, err, root)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".guardrails-baseline-*.txt")
+	if err != nil {
+		return fail(err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b.Format()); err != nil {
+		_ = tmp.Close()
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fail(err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fail(err)
 	}
 	return nil
 }

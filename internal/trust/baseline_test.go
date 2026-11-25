@@ -187,3 +187,12 @@ func TestConfigWeakeningAgainstBase(t *testing.T) {
 		t.Fatalf("strengthening reported weakening: %v", got)
 	}
 }
+
+func TestConfigWeakeningTreatsEquivalentFeatureRootsAsKept(t *testing.T) {
+	base := Config{Version: 1, Enabled: true, Guardrails: Guardrails{FeatureRoots: []string{"api/app", "src/features/"}}}
+	current := Config{Version: 1, Enabled: true, Guardrails: Guardrails{FeatureRoots: []string{"./api/app/", "src/features"}}}
+
+	if got := ConfigWeakening(base, current); len(got) != 0 {
+		t.Fatalf("ConfigWeakening = %v, want none for equivalent roots", got)
+	}
+}

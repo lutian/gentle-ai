@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"path"
 	"reflect"
 	"sort"
 	"strconv"
@@ -174,7 +175,7 @@ func ConfigWeakening(base, current Config) []Violation {
 		}
 	}
 	for _, root := range base.Guardrails.FeatureRoots {
-		if !contains(current.Guardrails.FeatureRoots, root) {
+		if !containsCleanPath(current.Guardrails.FeatureRoots, root) {
 			weakened = append(weakened, fmt.Sprintf("feature root %s removed", root))
 		}
 	}
@@ -197,6 +198,15 @@ func ConfigWeakening(base, current Config) []Violation {
 func contains(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+func containsCleanPath(values []string, want string) bool {
+	for _, value := range values {
+		if path.Clean(value) == path.Clean(want) {
 			return true
 		}
 	}

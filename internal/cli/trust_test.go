@@ -420,3 +420,45 @@ func TestRunTrustHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestRunTrustInitReplacesBaselineSymlinkWithoutTouchingItsTarget(t *testing.T) {
+	root := newTrustGitRoot(t)
+	outside := filepath.Join(t.TempDir(), "victim.txt")
+	if err := os.WriteFile(outside, []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".gentle-ai"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, ".gentle-ai", "guardrails-baseline.txt")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatalf("init error = %v", err)
+	}
+
+	if content, _ := os.ReadFile(outside); string(content) != "keep me\n" {
+		t.Fatalf("symlink target = %q, want untouched", content)
+	}
+	if info, err := os.Lstat(link); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("baseline = %v, %v; want a regular file", info, err)
+	}
+}
+
+func TestRunTrustInitRemovesConfigWhenBaselineCannotBeWritten(t *testing.T) {
+	root := newTrustGitRoot(t)
+	if err := os.MkdirAll(filepath.Join(root, ".gentle-ai", "guardrails-baseline.txt", "blocker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := runTrustCapture("init", "--cwd", root)
+
+	if err == nil || !strings.Contains(err.Error(), "gentle-ai trust init --cwd") {
+		t.Fatalf("init error = %v, want failure naming the init rerun", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, ".gentle-ai", "trust.yaml")); !os.IsNotExist(statErr) {
+		t.Fatalf("trust.yaml stat = %v, want removed so init can be rerun", statErr)
+	}
+}
