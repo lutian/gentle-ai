@@ -11,11 +11,12 @@ import (
 )
 
 type fakeAndroid struct {
-	devices    string
-	maestroErr error
-	calls      []string
-	started    []string
-	stopped    int
+	emulatorExits bool
+	devices       string
+	maestroErr    error
+	calls         []string
+	started       []string
+	stopped       int
 }
 
 func (f *fakeAndroid) Run(_ context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
@@ -25,6 +26,9 @@ func (f *fakeAndroid) Run(_ context.Context, dir string, env []string, name stri
 	case strings.HasPrefix(call, "adb devices"):
 		return []byte("List of devices attached\n" + f.devices), nil
 	case strings.Contains(call, "getprop sys.boot_completed"):
+		if f.emulatorExits {
+			return nil, errors.New("no devices/emulators found")
+		}
 		f.devices = "emulator-5554\tdevice\n"
 		return []byte("1\n"), nil
 	case strings.HasPrefix(call, "adb") && strings.Contains(call, " pull "):
@@ -45,10 +49,14 @@ func (f *fakeAndroid) Run(_ context.Context, dir string, env []string, name stri
 	return []byte("ok\n"), nil
 }
 
-func (f *fakeAndroid) Start(_ context.Context, _ string, _ []string, name string, args ...string) (func() error, error) {
+func (f *fakeAndroid) Start(_ context.Context, _ string, _ []string, name string, args ...string) (func() error, <-chan struct{}, error) {
 	f.started = append(f.started, filepath.Base(name)+" "+strings.Join(args, " "))
 	f.calls = append(f.calls, "start "+filepath.Base(name)+" "+strings.Join(args, " "))
-	return func() error { f.stopped++; return nil }, nil
+	done := make(chan struct{})
+	if f.emulatorExits && filepath.Base(name) == "emulator" {
+		close(done)
+	}
+	return func() error { f.stopped++; return nil }, done, nil
 }
 
 func useFakeAndroid(t *testing.T, f *fakeAndroid) {
@@ -208,5 +216,43 @@ func TestParseConfigValidatesAndroidDrivers(t *testing.T) {
 		if _, err := ParseConfig([]byte("version: 1\nenabled: true\n" + body)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("ParseConfig(%q) error = %v, want %q", body, err, want)
 		}
+	}
+}
+
+func TestAndroidDriverStopsWaitingWhenTheEmulatorExits(t *testing.T) {
+	root := androidProject(t)
+	fake := &fakeAndroid{emulatorExits: true}
+	useFakeAndroid(t, fake)
+	spec := androidSpec()
+	spec.AVD = "missing-avd"
+
+	start := time.Now()
+	result := RunDriver(context.Background(), RunRequest{Root: root, ArtifactDir: filepath.Join(root, "out"), Spec: spec})
+
+	if result.Passed || !strings.Contains(result.Detail, "emulator missing-avd exited before it finished booting") {
+		t.Fatalf("result = %#v, want an early exit failure", result)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("waited %s after the emulator exited", time.Since(start))
+	}
+}
+
+func TestFindAPKSkipsDanglingMatches(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "app", "build", "outputs", "apk", "debug")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "app-debug.apk"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "gone.apk"), filepath.Join(out, "a-broken.apk")); err != nil {
+		t.Fatal(err)
+	}
+
+	apk, err := findAPK(dir, "")
+
+	if err != nil || apk != filepath.Join(out, "app-debug.apk") {
+		t.Fatalf("findAPK = %q, %v; want the real APK", apk, err)
 	}
 }

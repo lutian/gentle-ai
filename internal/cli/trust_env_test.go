@@ -231,3 +231,61 @@ func TestTrustEnvProjectSeparatesReposWithTheSameFolderName(t *testing.T) {
 		t.Fatal("a long repo name truncated the feature away")
 	}
 }
+
+func TestRunTrustEnvUpRemovesTheProjectWhenItCannotRecordState(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	root := newTrustEnvProject(t, "")
+	calls := fakeCompose(t, "")
+	envDir := filepath.Join(root, ".git", "gentle-ai", "trust", "env")
+	if err := os.MkdirAll(envDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(envDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(envDir, 0o755) })
+
+	_, err := runTrustCapture("env", "up", "--cwd", root, "--feature", "items")
+
+	if err == nil || !strings.Contains(err.Error(), "gentle-ai trust env up --cwd") {
+		t.Fatalf("env up error = %v, want a state failure naming the rerun", err)
+	}
+	if len(*calls) != 2 || !composeHas((*calls)[1].args, "down") {
+		t.Fatalf("compose calls = %v, want the started project removed", *calls)
+	}
+}
+
+func TestRunTrustEnvDownWorksWhenTheComposeFileIsGone(t *testing.T) {
+	root := newTrustEnvProject(t, "")
+	calls := fakeCompose(t, "")
+	if _, err := runTrustCapture("env", "up", "--cwd", root, "--feature", "items"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "api", "compose.yaml")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runTrustCapture("env", "down", "--cwd", root, "--feature", "items"); err != nil {
+		t.Fatal(err)
+	}
+	if composeHas((*calls)[1].args, "-f") {
+		t.Fatalf("down args = %q, want the project removed by name without the compose file", (*calls)[1].args)
+	}
+}
+
+func TestRunTrustEnvUpGivesEachPortVariableADistinctPort(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "api/compose.yaml", "services: {}\n")
+	enableTrust(t, root, "version: 1\nenabled: true\nenvironment:\n  compose: api/compose.yaml\n  ports: [A_PORT, B_PORT, C_PORT]\n")
+	calls := fakeCompose(t, "")
+
+	if _, err := runTrustCapture("env", "up", "--cwd", root, "--feature", "items"); err != nil {
+		t.Fatal(err)
+	}
+	env := (*calls)[0].env
+	if env["A_PORT"] == env["B_PORT"] || env["B_PORT"] == env["C_PORT"] || env["A_PORT"] == env["C_PORT"] {
+		t.Fatalf("ports = %v, want distinct values", env)
+	}
+}

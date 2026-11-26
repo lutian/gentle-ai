@@ -105,13 +105,30 @@ func trustEnvProject(root, feature string) string {
 	return "gtrust-" + slug + suffix
 }
 
-func freePort() (string, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
+// freePorts holds every listener until all ports are chosen, so no two
+// variables get the same port. Another process can still take a port before
+// Compose binds it; then up fails and removes the partial project.
+func freePorts(names []string) (map[string]string, error) {
+	ports := map[string]string{}
+	var listeners []net.Listener
+	defer func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}()
+	for _, name := range names {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, fmt.Errorf("allocate a port for %s: %w", name, err)
+		}
+		listeners = append(listeners, listener)
+		ports[name] = strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
 	}
-	defer listener.Close()
-	return strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), nil
+	return ports, nil
+}
+
+func composeDown(root string, state trustEnvState) ([]byte, error) {
+	return trustCompose(context.Background(), root, trustEnvVars(state), "compose", "-p", state.Project, "down", "-v", "--remove-orphans")
 }
 
 func trustEnvVars(state trustEnvState) []string {
@@ -150,22 +167,21 @@ func trustEnvUp(root, feature string, stdout io.Writer) error {
 		Feature: feature,
 		Project: trustEnvProject(root, feature),
 		Compose: filepath.Join(root, filepath.FromSlash(cfg.Environment.Compose)),
-		Ports:   map[string]string{},
 	}
-	for _, name := range cfg.Environment.Ports {
-		port, err := freePort()
-		if err != nil {
-			return fmt.Errorf("trust env: allocate a port for %s: %w; rerun 'gentle-ai trust env up --cwd %s --feature %s'", name, err, root, feature)
-		}
-		state.Ports[name] = port
+	ports, err := freePorts(cfg.Environment.Ports)
+	if err != nil {
+		return fmt.Errorf("trust env: %w; rerun 'gentle-ai trust env up --cwd %s --feature %s'", err, root, feature)
 	}
-	ctx := context.Background()
-	if out, err := trustCompose(ctx, root, trustEnvVars(state), "compose", "-p", state.Project, "-f", state.Compose, "up", "-d", "--wait", "--build"); err != nil {
-		_, _ = trustCompose(ctx, root, trustEnvVars(state), "compose", "-p", state.Project, "-f", state.Compose, "down", "-v", "--remove-orphans")
+	state.Ports = ports
+	if out, err := trustCompose(context.Background(), root, trustEnvVars(state), "compose", "-p", state.Project, "-f", state.Compose, "up", "-d", "--wait", "--build"); err != nil {
+		_, _ = composeDown(root, state)
 		return fmt.Errorf("trust env: docker compose up failed: %w\n%s\nthe partial environment was removed; fix it and rerun 'gentle-ai trust env up --cwd %s --feature %s'", err, strings.TrimSpace(string(out)), root, feature)
 	}
 	if err := writeTrustEnvState(root, state); err != nil {
-		return err
+		if _, downErr := composeDown(root, state); downErr != nil {
+			return fmt.Errorf("%w; removing the started project also failed: %v; run 'docker compose -p %s down -v'", err, downErr, state.Project)
+		}
+		return fmt.Errorf("%w; the started project was removed; fix it and rerun 'gentle-ai trust env up --cwd %s --feature %s'", err, root, state.Feature)
 	}
 	_, _ = fmt.Fprintf(stdout, "trust env: %s up as %s\n", feature, state.Project)
 	for _, key := range sortedKeys(state.Ports) {
@@ -201,7 +217,7 @@ func trustEnvDown(root, feature string, stdout io.Writer) error {
 		_, _ = fmt.Fprintf(stdout, "trust env: %s is not up\n", feature)
 		return nil
 	}
-	if out, err := trustCompose(context.Background(), root, trustEnvVars(state), "compose", "-p", state.Project, "-f", state.Compose, "down", "-v", "--remove-orphans"); err != nil {
+	if out, err := composeDown(root, state); err != nil {
 		return fmt.Errorf("trust env: docker compose down failed: %w\n%s\nrerun 'gentle-ai trust env down --cwd %s --feature %s'", err, strings.TrimSpace(string(out)), root, feature)
 	}
 	path, err := trustEnvStatePath(root, feature)

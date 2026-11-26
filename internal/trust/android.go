@@ -24,7 +24,8 @@ const (
 
 type toolRunner interface {
 	Run(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error)
-	Start(ctx context.Context, dir string, env []string, name string, args ...string) (func() error, error)
+	// Start runs a background process; done closes when it exits.
+	Start(ctx context.Context, dir string, env []string, name string, args ...string) (stop func() error, done <-chan struct{}, err error)
 }
 
 type osTools struct{}
@@ -36,24 +37,25 @@ func (osTools) Run(ctx context.Context, dir string, env []string, name string, a
 	return cmd.CombinedOutput()
 }
 
-func (osTools) Start(ctx context.Context, dir string, env []string, name string, args ...string) (func() error, error) {
+func (osTools) Start(ctx context.Context, dir string, env []string, name string, args ...string) (func() error, <-chan struct{}, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	done := make(chan struct{})
+	var waitErr error
+	go func() { waitErr = cmd.Wait(); close(done) }()
 	return func() error {
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
 		select {
-		case err := <-done:
-			return err
+		case <-done:
 		case <-time.After(10 * time.Second):
 			_ = cmd.Process.Kill()
-			return <-done
+			<-done
 		}
-	}, nil
+		return waitErr
+	}, done, nil
 }
 
 var (
@@ -160,7 +162,7 @@ func (r *androidRun) drive() DriverResult {
 
 	var artifacts []string
 	remote := "/sdcard/gtrust-" + spec.Name + ".mp4"
-	stopRecording, recordErr := androidTools.Start(r.ctx, root, nil, r.adb, r.adbArgs("shell", "screenrecord", "--time-limit", "180", remote)...)
+	stopRecording, _, recordErr := androidTools.Start(r.ctx, root, nil, r.adb, r.adbArgs("shell", "screenrecord", "--time-limit", "180", remote)...)
 	if recordErr != nil {
 		fmt.Fprintf(&r.log, "(screenrecord did not start: %v)\n", recordErr)
 	}
@@ -204,12 +206,18 @@ func (r *androidRun) drive() DriverResult {
 // bootAVD boots the configured AVD headless and returns its serial and a
 // function that shuts it down.
 func (r *androidRun) bootAVD() (string, func() error, error) {
-	stop, err := androidTools.Start(r.ctx, r.req.Root, nil, androidTool("emulator"), "-avd", r.req.Spec.AVD, "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot-save")
+	stop, exited, err := androidTools.Start(r.ctx, r.req.Root, nil, androidTool("emulator"), "-avd", r.req.Spec.AVD, "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot-save")
 	if err != nil {
 		return "", nil, fmt.Errorf("start emulator %s: %w", r.req.Spec.AVD, err)
 	}
 	deadline := time.Now().Add(androidBootTimeout)
 	for time.Now().Before(deadline) {
+		select {
+		case <-exited:
+			_ = stop()
+			return "", nil, fmt.Errorf("emulator %s exited before it finished booting; check the avd name with 'emulator -list-avds'", r.req.Spec.AVD)
+		default:
+		}
 		out, err := r.run(r.req.Root, nil, r.adb, "shell", "getprop", "sys.boot_completed")
 		if err == nil && strings.TrimSpace(string(out)) == "1" {
 			if serial := r.connectedDevice(); serial != "" {
@@ -257,12 +265,21 @@ func findAPK(appDir, pattern string) (string, error) {
 	if err != nil || len(matches) == 0 {
 		return "", fmt.Errorf("no APK matches %s under %s after the build", pattern, appDir)
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		a, _ := os.Stat(matches[i])
-		b, _ := os.Stat(matches[j])
-		return a.ModTime().After(b.ModTime())
-	})
-	return matches[0], nil
+	var newest string
+	var newestTime time.Time
+	for _, match := range matches {
+		info, err := os.Stat(match)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if newest == "" || info.ModTime().After(newestTime) {
+			newest, newestTime = match, info.ModTime()
+		}
+	}
+	if newest == "" {
+		return "", fmt.Errorf("no readable APK matches %s under %s after the build", pattern, appDir)
+	}
+	return newest, nil
 }
 
 func sortedEnvKeys(env map[string]string) []string {

@@ -3,6 +3,7 @@ package trust
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -37,6 +38,18 @@ type DriverSpec struct {
 	AVD  string   `yaml:"avd,omitempty"`
 	Task string   `yaml:"task,omitempty"`
 	APK  string   `yaml:"apk,omitempty"`
+	// Timeout is a Go duration; the driver is stopped and fails after it.
+	Timeout string `yaml:"timeout,omitempty"`
+}
+
+// DefaultDriverTimeout bounds a driver that sets no timeout.
+const DefaultDriverTimeout = 30 * time.Minute
+
+func (d DriverSpec) timeout() time.Duration {
+	if value, err := time.ParseDuration(d.Timeout); err == nil && value > 0 {
+		return value
+	}
+	return DefaultDriverTimeout
 }
 
 // Validate checks the environment shape without touching the filesystem.
@@ -73,6 +86,11 @@ func validateDrivers(drivers []DriverSpec) error {
 			return fmt.Errorf("drivers: duplicate name %q", d.Name)
 		}
 		seen[d.Name] = true
+		if d.Timeout != "" {
+			if value, err := time.ParseDuration(d.Timeout); err != nil || value <= 0 {
+				return fmt.Errorf("drivers: %s timeout %q must be a positive duration such as 90s or 10m", d.Name, d.Timeout)
+			}
+		}
 		androidOnly := d.App != "" || d.Flow != "" || d.AVD != "" || d.Task != "" || d.APK != ""
 		switch d.Kind {
 		case DriverCommand:
@@ -146,7 +164,14 @@ func RunDriver(ctx context.Context, req RunRequest) DriverResult {
 	} else if err := os.MkdirAll(req.ArtifactDir, 0o755); err != nil {
 		result = DriverResult{Detail: fmt.Sprintf("create artifact directory: %v", err)}
 	} else {
-		result = driver.Run(ctx, req)
+		limit := req.Spec.timeout()
+		runCtx, cancel := context.WithTimeout(ctx, limit)
+		result = driver.Run(runCtx, req)
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			result.Passed = false
+			result.Detail = fmt.Sprintf("timed out after %s", limit)
+		}
+		cancel()
 	}
 	result.Name, result.Kind = req.Spec.Name, req.Spec.Kind
 	if result.Artifacts == nil {

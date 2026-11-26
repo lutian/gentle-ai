@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseConfigReadsEnvironmentAndDrivers(t *testing.T) {
@@ -93,5 +94,50 @@ func TestConfigWeakeningReportsRemovedDriversAndEnvironment(t *testing.T) {
 	want := []string{"environment api/compose.yaml removed", "driver health removed", "driver flow changed"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("weakening = %q, want %q", got, want)
+	}
+}
+
+func TestConfigWeakeningReportsAChangedEnvironment(t *testing.T) {
+	base := Config{Version: 1, Enabled: true, Environment: Environment{Compose: "api/compose.yaml"}}
+	current := base
+	current.Environment = Environment{Compose: "other/compose.yaml"}
+
+	got := ConfigWeakening(base, current)
+
+	if len(got) != 1 || got[0].Message != "environment changed from api/compose.yaml to other/compose.yaml" {
+		t.Fatalf("weakening = %#v", got)
+	}
+	current.Environment = Environment{Compose: "./api/compose.yaml"}
+	if got := ConfigWeakening(base, current); len(got) != 0 {
+		t.Fatalf("equivalent path reported as weakening: %#v", got)
+	}
+}
+
+func TestRunDriverStopsADriverThatExceedsItsTimeout(t *testing.T) {
+	dir := t.TempDir()
+	spec := DriverSpec{Name: "slow", Kind: DriverCommand, Run: []string{"sleep", "5"}, Timeout: "200ms"}
+
+	start := time.Now()
+	result := RunDriver(context.Background(), RunRequest{Root: dir, ArtifactDir: filepath.Join(dir, "out"), Spec: spec})
+
+	if result.Passed || !strings.Contains(result.Detail, "timed out after 200ms") {
+		t.Fatalf("result = %#v, want a timeout failure", result)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("driver ran %s, want it stopped at the timeout", time.Since(start))
+	}
+}
+
+func TestParseConfigValidatesDriverTimeout(t *testing.T) {
+	for body, want := range map[string]string{
+		"drivers:\n  - name: a\n    kind: command\n    run: [x]\n    timeout: soon\n": "timeout",
+		"drivers:\n  - name: a\n    kind: command\n    run: [x]\n    timeout: -1s\n":  "timeout",
+	} {
+		if _, err := ParseConfig([]byte("version: 1\nenabled: true\n" + body)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("ParseConfig(%q) error = %v, want %q", body, err, want)
+		}
+	}
+	if _, err := ParseConfig([]byte("version: 1\nenabled: true\ndrivers:\n  - name: a\n    kind: command\n    run: [x]\n    timeout: 90s\n")); err != nil {
+		t.Fatalf("ParseConfig error = %v", err)
 	}
 }

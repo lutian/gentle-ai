@@ -36,9 +36,9 @@ COMMANDS
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell
             hooks; refuses non-shell, non-executable, or symlinked hooks)
-  pre-push  Read git pre-push refs on stdin and check the checked-out branch
-            against the newest commit the remote already has; refuses while
-            tracked files have uncommitted changes
+  pre-push  Read git pre-push refs on stdin and check the committed files of
+            the checked-out branch against the newest commit the remote
+            already has; refuses while tracked files have uncommitted changes
   env       Start or remove the feature's isolated Docker Compose project
             (environment.compose; each environment.ports variable gets a
             free host port; state lives under the git directory)
@@ -76,6 +76,9 @@ type trustOptions struct {
 	tighten bool
 	remote  string
 	feature string
+	// trackedOnly limits check to committed files (pre-push: untracked
+	// files are not part of the push).
+	trackedOnly bool
 }
 
 func parseTrustOptions(command string, rest []string) (trustOptions, bool) {
@@ -170,7 +173,7 @@ func runTrustStatus(root string, stdout io.Writer) error {
 }
 
 func runTrustInit(root string, stdout io.Writer) error {
-	files, err := trustProjectFiles(root)
+	files, err := trustProjectFiles(root, false)
 	if err != nil {
 		return err
 	}
@@ -206,7 +209,7 @@ func runTrustBaseline(root string, opts trustOptions, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	files, err := trustProjectFiles(root)
+	files, err := trustProjectFiles(root, false)
 	if err != nil {
 		return err
 	}
@@ -261,7 +264,7 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 	if base.configFound && base.config.Enabled {
 		meta = append(meta, trust.BaselineGrowth(base.baseline, current)...)
 	}
-	files, err := trustProjectFiles(root)
+	files, err := trustProjectFiles(root, opts.trackedOnly)
 	if err != nil {
 		return err
 	}
@@ -412,8 +415,12 @@ func writeTrustCheckJSON(stdout io.Writer, violations []trust.Violation) error {
 	return err
 }
 
-func trustProjectFiles(root string) ([]string, error) {
-	output, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+func trustProjectFiles(root string, trackedOnly bool) ([]string, error) {
+	args := []string{"-C", root, "ls-files", "-z", "--cached"}
+	if !trackedOnly {
+		args = append(args, "--others", "--exclude-standard")
+	}
+	output, err := exec.Command("git", args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("list project files: %w", err)
 	}

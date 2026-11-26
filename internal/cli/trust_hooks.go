@@ -204,7 +204,7 @@ func runTrustPrePush(root, remote string, stdout io.Writer) error {
 		if !known {
 			_, _ = fmt.Fprintf(stdout, "trust pre-push: %s has none of these commits; checking against the first commit (CI checks the pull request base)\n", remote)
 		}
-		if err := runTrustCheck(root, trustOptions{baseRef: base}, stdout); err != nil {
+		if err := runTrustCheck(root, trustOptions{baseRef: base, trackedOnly: true}, stdout); err != nil {
 			return err
 		}
 	}

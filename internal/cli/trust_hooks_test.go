@@ -327,3 +327,20 @@ func TestRunTrustPrePushIgnoresUntrackedFiles(t *testing.T) {
 		t.Fatalf("pre-push = %q, %v; want an untracked scratch file not to block", out, err)
 	}
 }
+
+func TestRunTrustPrePushDoesNotCheckUntrackedFiles(t *testing.T) {
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	local := commitAll(t, root, "enable trust")
+	writeProjectFile(t, root, "web/draft.ts", "// explain the draft\nexport const b = 2\n")
+
+	if out, err := prePushWithStdin(t, root, "refs/heads/main "+local+" refs/heads/main "+local+"\n"); err != nil {
+		t.Fatalf("pre-push = %q, %v; want a violation in an untracked file, which is not pushed, not to block", out, err)
+	}
+	if _, err := runTrustCapture("check", "--cwd", root); err == nil {
+		t.Fatal("check passed; want it to still report the untracked draft before commit")
+	}
+}
