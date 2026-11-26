@@ -25,9 +25,11 @@ var ErrConfigExists = errors.New("trust config already exists")
 // Config is the per-project trust configuration. A project without the file
 // is disabled: the layer is strictly opt-in.
 type Config struct {
-	Version    int        `yaml:"version"`
-	Enabled    bool       `yaml:"enabled"`
-	Guardrails Guardrails `yaml:"guardrails,omitempty"`
+	Version     int          `yaml:"version"`
+	Enabled     bool         `yaml:"enabled"`
+	Guardrails  Guardrails   `yaml:"guardrails,omitempty"`
+	Environment Environment  `yaml:"environment,omitempty"`
+	Drivers     []DriverSpec `yaml:"drivers,omitempty"`
 }
 
 // ConfigPath returns the absolute configuration path for a project root.
@@ -65,6 +67,12 @@ func ParseConfig(content []byte) (Config, error) {
 		return Config{}, fmt.Errorf("%s: unsupported version %d (want %d)", ConfigRelPath, cfg.Version, CurrentVersion)
 	}
 	if err := cfg.Guardrails.Validate(); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
+	}
+	if err := cfg.Environment.Validate(); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
+	}
+	if err := validateDrivers(cfg.Drivers); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
 	}
 	return cfg, nil

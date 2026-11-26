@@ -22,6 +22,8 @@ USAGE
   gentle-ai trust baseline --cwd <project-root> --tighten
   gentle-ai trust hooks <install|uninstall> --cwd <project-root>
   gentle-ai trust pre-push --cwd <project-root> [--remote <name>]
+  gentle-ai trust env <up|down> --cwd <project-root> --feature <name>
+  gentle-ai trust run --cwd <project-root> --feature <name> [--json]
 
 COMMANDS
   init      Create .gentle-ai/trust.yaml and record existing violations in
@@ -37,12 +39,19 @@ COMMANDS
   pre-push  Read git pre-push refs on stdin and check the checked-out branch
             against the newest commit the remote already has; refuses while
             tracked files have uncommitted changes
+  env       Start or remove the feature's isolated Docker Compose project
+            (environment.compose; each environment.ports variable gets a
+            free host port; state lives under the git directory)
+  run       Run every configured driver against the feature environment and
+            store logs and report.json under the git directory
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
   --base-ref <ref>      Revision check compares the baseline and configuration
                         against (default HEAD; CI passes the pull request base)
   --json                Print the check report as gentle-ai.trust-check/v1 JSON
+                        (run: gentle-ai.trust-run/v1)
+  --feature <name>      Feature environment name (lowercase letters, digits, dashes)
   --tighten             Required by baseline: the baseline may only shrink
   --remote <name>       Remote whose tracking refs base a new branch (default origin)
   --help, -h            Show this help
@@ -59,26 +68,30 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>]"
+const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json]"
 
 type trustOptions struct {
 	json    bool
 	baseRef string
 	tighten bool
 	remote  string
+	feature string
 }
 
 func parseTrustOptions(command string, rest []string) (trustOptions, bool) {
 	var opts trustOptions
 	for i := 0; i < len(rest); i++ {
 		switch {
-		case command == "check" && rest[i] == "--json" && !opts.json:
+		case (command == "check" || command == "run") && rest[i] == "--json" && !opts.json:
 			opts.json = true
 		case command == "check" && rest[i] == "--base-ref" && opts.baseRef == "" && i+1 < len(rest) && strings.TrimSpace(rest[i+1]) != "":
 			opts.baseRef = rest[i+1]
 			i++
 		case command == "baseline" && rest[i] == "--tighten" && !opts.tighten:
 			opts.tighten = true
+		case command == "run" && rest[i] == "--feature" && opts.feature == "" && i+1 < len(rest) && trust.ValidFeatureName(rest[i+1]):
+			opts.feature = rest[i+1]
+			i++
 		case command == "pre-push" && rest[i] == "--remote" && opts.remote == "" && i+1 < len(rest) && strings.TrimSpace(rest[i+1]) != "":
 			opts.remote = rest[i+1]
 			i++
@@ -98,6 +111,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 	if args[0] == "hooks" {
 		return runTrustHooks(args, stdout)
 	}
+	if args[0] == "env" {
+		return runTrustEnv(args, stdout)
+	}
 	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
 		return errors.New(trustUsage)
 	}
@@ -107,6 +123,10 @@ func RunTrust(args []string, stdout io.Writer) error {
 	}
 	switch args[0] {
 	case "check", "init", "status", "baseline", "pre-push":
+	case "run":
+		if opts.feature == "" {
+			return errors.New(trustUsage)
+		}
 	default:
 		return errors.New(trustUsage)
 	}
@@ -119,6 +139,8 @@ func RunTrust(args []string, stdout io.Writer) error {
 		return runTrustCheck(root, opts, stdout)
 	case "baseline":
 		return runTrustBaseline(root, opts, stdout)
+	case "run":
+		return runTrustRun(root, opts.feature, opts.json, stdout)
 	case "pre-push":
 		if opts.remote == "" {
 			opts.remote = "origin"

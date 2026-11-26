@@ -188,6 +188,21 @@ func ConfigWeakening(base, current Config) []Violation {
 			weakened = append(weakened, fmt.Sprintf("custom rule %s changed", rule.ID))
 		}
 	}
+	switch {
+	case base.Environment.Compose != "" && current.Environment.Compose == "":
+		weakened = append(weakened, fmt.Sprintf("environment %s removed", base.Environment.Compose))
+	case base.Environment.Compose != "" && path.Clean(current.Environment.Compose) != path.Clean(base.Environment.Compose):
+		weakened = append(weakened, fmt.Sprintf("environment changed from %s to %s", base.Environment.Compose, current.Environment.Compose))
+	}
+	for _, driver := range base.Drivers {
+		match, found := findDriver(current.Drivers, driver.Name)
+		switch {
+		case !found:
+			weakened = append(weakened, fmt.Sprintf("driver %s removed", driver.Name))
+		case !reflect.DeepEqual(match, driver):
+			weakened = append(weakened, fmt.Sprintf("driver %s changed", driver.Name))
+		}
+	}
 	violations := make([]Violation, 0, len(weakened))
 	for _, detail := range weakened {
 		violations = append(violations, Violation{Path: ConfigRelPath, Rule: RuleGuardrailsWeakened, Message: detail})
@@ -211,6 +226,15 @@ func containsCleanPath(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func findDriver(specs []DriverSpec, name string) (DriverSpec, bool) {
+	for _, spec := range specs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
+	return DriverSpec{}, false
 }
 
 func findCustomRule(rules []CustomRule, id string) (CustomRule, bool) {

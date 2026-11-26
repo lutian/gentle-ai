@@ -1,0 +1,163 @@
+package trust
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// DriverCommand runs an arbitrary command against the feature environment.
+const DriverCommand = "command"
+
+var (
+	portVarPattern    = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+	driverNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+)
+
+// Environment describes the per-feature Docker Compose environment.
+type Environment struct {
+	Compose string   `yaml:"compose,omitempty"`
+	Ports   []string `yaml:"ports,omitempty"`
+}
+
+// DriverSpec configures one verification driver.
+type DriverSpec struct {
+	Name string   `yaml:"name"`
+	Kind string   `yaml:"kind"`
+	Run  []string `yaml:"run,omitempty"`
+}
+
+// Validate checks the environment shape without touching the filesystem.
+func (e Environment) Validate() error {
+	if e.Compose == "" {
+		if len(e.Ports) > 0 {
+			return fmt.Errorf("environment.ports needs environment.compose")
+		}
+		return nil
+	}
+	if !isProjectRelative(e.Compose) {
+		return fmt.Errorf("environment.compose: %q must be a project-relative file", e.Compose)
+	}
+	seen := map[string]bool{}
+	for _, port := range e.Ports {
+		if !portVarPattern.MatchString(port) {
+			return fmt.Errorf("environment.ports: %q must be an environment variable name like TRUST_API_PORT", port)
+		}
+		if seen[port] {
+			return fmt.Errorf("environment.ports: duplicate %q", port)
+		}
+		seen[port] = true
+	}
+	return nil
+}
+
+func validateDrivers(drivers []DriverSpec) error {
+	seen := map[string]bool{}
+	for _, d := range drivers {
+		if !driverNamePattern.MatchString(d.Name) {
+			return fmt.Errorf("drivers: name %q must be lowercase letters, digits and dashes", d.Name)
+		}
+		if seen[d.Name] {
+			return fmt.Errorf("drivers: duplicate name %q", d.Name)
+		}
+		seen[d.Name] = true
+		switch d.Kind {
+		case DriverCommand:
+			if len(d.Run) == 0 {
+				return fmt.Errorf("drivers: %s needs run (the command and its arguments)", d.Name)
+			}
+		default:
+			return fmt.Errorf("drivers: %s has unknown kind %q (known: %s)", d.Name, d.Kind, DriverCommand)
+		}
+	}
+	return nil
+}
+
+func isProjectRelative(p string) bool {
+	if p == "" || path.IsAbs(p) || filepath.IsAbs(p) {
+		return false
+	}
+	clean := path.Clean(p)
+	return clean != "." && clean != ".." && !strings.HasPrefix(clean, "../")
+}
+
+// RunRequest is what a driver receives for one run.
+type RunRequest struct {
+	Root        string
+	ArtifactDir string
+	Env         map[string]string
+	Spec        DriverSpec
+}
+
+// DriverResult is the outcome of one driver run.
+type DriverResult struct {
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Passed    bool     `json:"passed"`
+	Detail    string   `json:"detail,omitempty"`
+	Artifacts []string `json:"artifacts"`
+	Seconds   float64  `json:"seconds"`
+}
+
+// Driver drives the application the way a person would and reports whether
+// the expected results were observed.
+type Driver interface {
+	Run(ctx context.Context, req RunRequest) DriverResult
+}
+
+var drivers = map[string]Driver{DriverCommand: commandDriver{}}
+
+// RunDriver dispatches the request to the driver registered for its kind.
+func RunDriver(ctx context.Context, req RunRequest) DriverResult {
+	start := time.Now()
+	driver, ok := drivers[req.Spec.Kind]
+	var result DriverResult
+	if !ok {
+		result = DriverResult{Detail: fmt.Sprintf("unknown driver kind %q", req.Spec.Kind)}
+	} else if err := os.MkdirAll(req.ArtifactDir, 0o755); err != nil {
+		result = DriverResult{Detail: fmt.Sprintf("create artifact directory: %v", err)}
+	} else {
+		result = driver.Run(ctx, req)
+	}
+	result.Name, result.Kind = req.Spec.Name, req.Spec.Kind
+	if result.Artifacts == nil {
+		result.Artifacts = []string{}
+	}
+	result.Seconds = time.Since(start).Seconds()
+	return result
+}
+
+type commandDriver struct{}
+
+func (commandDriver) Run(ctx context.Context, req RunRequest) DriverResult {
+	logPath := filepath.Join(req.ArtifactDir, req.Spec.Name+".log")
+	var output bytes.Buffer
+	cmd := exec.CommandContext(ctx, req.Spec.Run[0], req.Spec.Run[1:]...)
+	cmd.Dir = req.Root
+	cmd.Env = os.Environ()
+	for key, value := range req.Env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	cmd.Stdout, cmd.Stderr = &output, &output
+	runErr := cmd.Run()
+	result := DriverResult{Passed: runErr == nil, Artifacts: []string{logPath}}
+	if runErr != nil {
+		result.Detail = runErr.Error()
+	}
+	if err := os.WriteFile(logPath, output.Bytes(), 0o644); err != nil {
+		return DriverResult{Detail: fmt.Sprintf("write %s: %v", logPath, err)}
+	}
+	return result
+}
+
+// ValidFeatureName reports whether name can label a feature environment.
+func ValidFeatureName(name string) bool {
+	return driverNamePattern.MatchString(name)
+}
