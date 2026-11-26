@@ -32,6 +32,11 @@ type DriverSpec struct {
 	Name string   `yaml:"name"`
 	Kind string   `yaml:"kind"`
 	Run  []string `yaml:"run,omitempty"`
+	App  string   `yaml:"app,omitempty"`
+	Flow string   `yaml:"flow,omitempty"`
+	AVD  string   `yaml:"avd,omitempty"`
+	Task string   `yaml:"task,omitempty"`
+	APK  string   `yaml:"apk,omitempty"`
 }
 
 // Validate checks the environment shape without touching the filesystem.
@@ -68,13 +73,30 @@ func validateDrivers(drivers []DriverSpec) error {
 			return fmt.Errorf("drivers: duplicate name %q", d.Name)
 		}
 		seen[d.Name] = true
+		androidOnly := d.App != "" || d.Flow != "" || d.AVD != "" || d.Task != "" || d.APK != ""
 		switch d.Kind {
 		case DriverCommand:
 			if len(d.Run) == 0 {
 				return fmt.Errorf("drivers: %s needs run (the command and its arguments)", d.Name)
 			}
+			if androidOnly {
+				return fmt.Errorf("drivers: %s sets app, flow, avd, task or apk, which are only for android drivers", d.Name)
+			}
+		case DriverAndroid:
+			if d.App == "" {
+				return fmt.Errorf("drivers: %s needs app (the Gradle project folder)", d.Name)
+			}
+			if d.Flow == "" {
+				return fmt.Errorf("drivers: %s needs flow (a Maestro flow file)", d.Name)
+			}
+			if !isProjectRelative(d.App) || !isProjectRelative(d.Flow) || (d.APK != "" && strings.HasPrefix(path.Clean(d.APK), "..")) {
+				return fmt.Errorf("drivers: %s app, flow and apk must be project-relative", d.Name)
+			}
+			if len(d.Run) > 0 {
+				return fmt.Errorf("drivers: %s sets run, which is only for command drivers", d.Name)
+			}
 		default:
-			return fmt.Errorf("drivers: %s has unknown kind %q (known: %s)", d.Name, d.Kind, DriverCommand)
+			return fmt.Errorf("drivers: %s has unknown kind %q (known: %s, %s)", d.Name, d.Kind, DriverCommand, DriverAndroid)
 		}
 	}
 	return nil
@@ -112,7 +134,7 @@ type Driver interface {
 	Run(ctx context.Context, req RunRequest) DriverResult
 }
 
-var drivers = map[string]Driver{DriverCommand: commandDriver{}}
+var drivers = map[string]Driver{DriverCommand: commandDriver{}, DriverAndroid: androidDriver{}}
 
 // RunDriver dispatches the request to the driver registered for its kind.
 func RunDriver(ctx context.Context, req RunRequest) DriverResult {
