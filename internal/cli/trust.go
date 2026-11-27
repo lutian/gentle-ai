@@ -36,8 +36,10 @@ COMMANDS
             .gentle-ai/guardrails-baseline.txt
   status    Report whether the trust layer is enabled for the project
   check     Run the guardrails over tracked and unignored files; exits non-zero
-            on violations beyond the baseline, baseline growth, or weakened
-            guardrails relative to the base revision
+            on violations beyond the baseline, baseline growth, weakened
+            guardrails, a stale feature map, or an existing E2E test edited or
+            deleted without a new entry in .gentle-ai/test-changes.yaml,
+            relative to the base revision
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell
@@ -287,6 +289,13 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if base.configFound && base.config.Enabled {
+		e2eViolations, err := checkE2EChanges(root, base, opts.trackedOnly)
+		if err != nil {
+			return err
+		}
+		meta = append(meta, e2eViolations...)
+	}
 	mapViolations, err := trust.CheckFeatureMap(root, cfg, files)
 	if err != nil {
 		return err
@@ -326,6 +335,7 @@ func reportTrustCheck(root string, opts trustOptions, stdout io.Writer, blocking
 }
 
 type trustBase struct {
+	ref         string
 	configFound bool
 	config      trust.Config
 	baseline    trust.Baseline
@@ -344,7 +354,7 @@ func loadTrustBase(root, ref string) (trustBase, error) {
 		}
 		return trustBase{baseline: trust.Baseline{}}, nil
 	}
-	base := trustBase{baseline: trust.Baseline{}}
+	base := trustBase{ref: ref, baseline: trust.Baseline{}}
 	content, found, err := gitShowAt(root, ref, trust.ConfigRelPath)
 	if err != nil || !found {
 		return base, err
@@ -363,6 +373,63 @@ func loadTrustBase(root, ref string) (trustBase, error) {
 		return trustBase{}, fmt.Errorf("trust check: baseline at %s: %w; rerun 'gentle-ai trust check --cwd %s --base-ref <commit>' with a readable base", ref, err, root)
 	}
 	return base, nil
+}
+
+// checkE2EChanges compares the E2E tests the base revision declares with the
+// working tree (or HEAD for committed-only checks) and asks for a fresh
+// justification for each one edited or deleted.
+func checkE2EChanges(root string, base trustBase, trackedOnly bool) ([]trust.Violation, error) {
+	patterns := base.config.E2EPatterns()
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	listed, err := exec.Command("git", "-C", root, "ls-tree", "-r", "-z", "--name-only", base.ref).Output()
+	if err != nil {
+		return nil, fmt.Errorf("trust check: list the files at %s: %w; rerun 'gentle-ai trust check --cwd %s --base-ref <commit>'", base.ref, err, root)
+	}
+	var tests []string
+	for _, file := range strings.Split(string(listed), "\x00") {
+		if file != "" && trust.MatchesAnyGlob(file, patterns) {
+			tests = append(tests, file)
+		}
+	}
+	if len(tests) == 0 {
+		return nil, nil
+	}
+	args := []string{"-C", root, "diff", "--no-renames", "--name-status", "-z", base.ref}
+	if trackedOnly {
+		args = append(args, "HEAD")
+	}
+	args = append(append(args, "--"), tests...)
+	diff, err := exec.Command("git", args...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("trust check: compare the E2E tests with %s: %w; rerun 'gentle-ai trust check --cwd %s'", base.ref, err, root)
+	}
+	fields := strings.Split(strings.TrimSuffix(string(diff), "\x00"), "\x00")
+	var changed []trust.FileChange
+	for i := 0; i+1 < len(fields); i += 2 {
+		changed = append(changed, trust.FileChange{Path: fields[i+1], Deleted: strings.HasPrefix(fields[i], "D")})
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	baseContent, _, err := gitShowAt(root, base.ref, trust.TestChangesRelPath)
+	if err != nil {
+		return nil, err
+	}
+	baseChanges, err := trust.ParseTestChanges(baseContent)
+	if err != nil {
+		baseChanges = trust.TestChanges{}
+	}
+	currentContent, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(trust.TestChangesRelPath)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("trust check: read %s: %w", trust.TestChangesRelPath, err)
+	}
+	currentChanges, err := trust.ParseTestChanges(currentContent)
+	if err != nil {
+		return nil, fmt.Errorf("trust check: %w; fix it and rerun 'gentle-ai trust check --cwd %s'", err, root)
+	}
+	return trust.CheckE2EChanges(root, changed, baseChanges, currentChanges), nil
 }
 
 func gitShowAt(root, ref, rel string) ([]byte, bool, error) {

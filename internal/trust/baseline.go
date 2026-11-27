@@ -200,6 +200,11 @@ func ConfigWeakening(base, current Config) []Violation {
 	case base.FeatureMap != "" && path.Clean(current.FeatureMap) != path.Clean(base.FeatureMap):
 		weakened = append(weakened, fmt.Sprintf("feature map changed from %s to %s", base.FeatureMap, current.FeatureMap))
 	}
+	for _, glob := range base.E2ETests {
+		if !contains(current.E2ETests, glob) {
+			weakened = append(weakened, fmt.Sprintf("e2e_tests %s removed", glob))
+		}
+	}
 	for _, driver := range base.Drivers {
 		match, found := findDriver(current.Drivers, driver.Name)
 		switch {

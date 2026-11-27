@@ -33,6 +33,9 @@ type Config struct {
 	// FeatureMap is the project-relative feature map that trust check keeps
 	// current; empty leaves the map unchecked.
 	FeatureMap string `yaml:"feature_map,omitempty"`
+	// E2ETests are globs of E2E tests besides the driver flows; editing or
+	// deleting one needs a justification in .gentle-ai/test-changes.yaml.
+	E2ETests []string `yaml:"e2e_tests,omitempty"`
 }
 
 // ConfigPath returns the absolute configuration path for a project root.
@@ -77,6 +80,11 @@ func ParseConfig(content []byte) (Config, error) {
 	}
 	if err := validateDrivers(cfg.Drivers); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
+	}
+	for _, glob := range cfg.E2ETests {
+		if err := validRelGlob(glob); err != nil {
+			return Config{}, fmt.Errorf("%s: e2e_tests %v", ConfigRelPath, err)
+		}
 	}
 	if cfg.FeatureMap != "" && validRelGlob(cfg.FeatureMap) != nil {
 		return Config{}, fmt.Errorf("%s: feature_map must be project-relative, got %q", ConfigRelPath, cfg.FeatureMap)
