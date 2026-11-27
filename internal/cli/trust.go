@@ -376,8 +376,9 @@ func loadTrustBase(root, ref string) (trustBase, error) {
 }
 
 // checkE2EChanges compares the E2E tests the base revision declares with the
-// working tree (or HEAD for committed-only checks) and asks for a fresh
-// justification for each one edited or deleted.
+// working tree (or HEAD for committed-only checks, which also read the
+// justifications from HEAD) and asks for a fresh justification for each one
+// edited or deleted.
 func checkE2EChanges(root string, base trustBase, trackedOnly bool) ([]trust.Violation, error) {
 	patterns := base.config.E2EPatterns()
 	if len(patterns) == 0 {
@@ -387,20 +388,21 @@ func checkE2EChanges(root string, base trustBase, trackedOnly bool) ([]trust.Vio
 	if err != nil {
 		return nil, fmt.Errorf("trust check: list the files at %s: %w; rerun 'gentle-ai trust check --cwd %s --base-ref <commit>'", base.ref, err, root)
 	}
-	var tests []string
+	tests := map[string]bool{}
 	for _, file := range strings.Split(string(listed), "\x00") {
 		if file != "" && trust.MatchesAnyGlob(file, patterns) {
-			tests = append(tests, file)
+			tests[file] = true
 		}
 	}
 	if len(tests) == 0 {
 		return nil, nil
 	}
+	// Filter in Go rather than passing the tests as pathspecs, so names with
+	// glob characters stay literal and many tests never overflow argv.
 	args := []string{"-C", root, "diff", "--no-renames", "--name-status", "-z", base.ref}
 	if trackedOnly {
 		args = append(args, "HEAD")
 	}
-	args = append(append(args, "--"), tests...)
 	diff, err := exec.Command("git", args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("trust check: compare the E2E tests with %s: %w; rerun 'gentle-ai trust check --cwd %s'", base.ref, err, root)
@@ -408,7 +410,9 @@ func checkE2EChanges(root string, base trustBase, trackedOnly bool) ([]trust.Vio
 	fields := strings.Split(strings.TrimSuffix(string(diff), "\x00"), "\x00")
 	var changed []trust.FileChange
 	for i := 0; i+1 < len(fields); i += 2 {
-		changed = append(changed, trust.FileChange{Path: fields[i+1], Deleted: strings.HasPrefix(fields[i], "D")})
+		if tests[fields[i+1]] {
+			changed = append(changed, trust.FileChange{Path: fields[i+1], Deleted: strings.HasPrefix(fields[i], "D")})
+		}
 	}
 	if len(changed) == 0 {
 		return nil, nil
@@ -419,11 +423,19 @@ func checkE2EChanges(root string, base trustBase, trackedOnly bool) ([]trust.Vio
 	}
 	baseChanges, err := trust.ParseTestChanges(baseContent)
 	if err != nil {
-		baseChanges = trust.TestChanges{}
+		return nil, fmt.Errorf("trust check: %s at %s is unreadable (%v), so old justifications cannot be told from new ones; rerun 'gentle-ai trust check --cwd %s --base-ref <commit>' with a base where it is readable", trust.TestChangesRelPath, base.ref, err, root)
 	}
-	currentContent, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(trust.TestChangesRelPath)))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("trust check: read %s: %w", trust.TestChangesRelPath, err)
+	var currentContent []byte
+	if trackedOnly {
+		currentContent, _, err = gitShowAt(root, "HEAD", trust.TestChangesRelPath)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		currentContent, err = os.ReadFile(filepath.Join(root, filepath.FromSlash(trust.TestChangesRelPath)))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("trust check: read %s: %w", trust.TestChangesRelPath, err)
+		}
 	}
 	currentChanges, err := trust.ParseTestChanges(currentContent)
 	if err != nil {

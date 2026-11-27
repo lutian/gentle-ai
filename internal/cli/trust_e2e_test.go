@@ -97,3 +97,47 @@ func TestRunTrustCheckCountsDroppingAnE2ETestGlobAsWeakening(t *testing.T) {
 		t.Fatalf("err = %v, output %s", err, out)
 	}
 }
+
+func TestRunTrustCheckCommittedModeReadsTheJustificationFromHEAD(t *testing.T) {
+	root := e2eProject(t)
+	writeProjectFile(t, root, "web/e2e/add-name.spec.ts", "committed edit\n")
+	commitAll(t, root, "edit without justification")
+	base := gitRun(t, root, "rev-parse", "HEAD~1")
+	writeProjectFile(t, root, ".gentle-ai/test-changes.yaml", "version: 1\nchanges:\n  - path: web/e2e/add-name.spec.ts\n    spec: odd/tasks/web.md#S2\n    reason: only on disk\n")
+
+	var out bytes.Buffer
+	err := runTrustCheck(root, trustOptions{baseRef: base, trackedOnly: true}, &out)
+
+	if err == nil || !strings.Contains(out.String(), "web/e2e/add-name.spec.ts e2e-test-changed: existing E2E test edited without a justification") {
+		t.Fatalf("an uncommitted justification must not cover a committed edit: err = %v, output %s", err, out.String())
+	}
+}
+
+func TestRunTrustCheckTreatsTestNamesLiterally(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\ne2e_tests: [\"tests/test_\\\\[a\\\\].py\"]\n")
+	writeProjectFile(t, root, "tests/test_[a].py", "assert 1\n")
+	writeProjectFile(t, root, "tests/test_a.py", "assert 1\n")
+	commitAll(t, root, "init")
+	writeProjectFile(t, root, "tests/test_a.py", "assert 2\n")
+
+	out, err := trustCheck(t, root)
+
+	if err != nil || strings.Contains(out, "e2e-test-changed") {
+		t.Fatalf("err = %v, output %s; tests/test_a.py is not an E2E test, only tests/test_[a].py is", err, out)
+	}
+}
+
+func TestRunTrustCheckRefusesAnUnreadableBaseJustificationFile(t *testing.T) {
+	root := e2eProject(t)
+	writeProjectFile(t, root, ".gentle-ai/test-changes.yaml", "version: [\n")
+	commitAll(t, root, "broken justifications")
+	writeProjectFile(t, root, "web/e2e/add-name.spec.ts", "edit\n")
+	writeProjectFile(t, root, ".gentle-ai/test-changes.yaml", "version: 1\nchanges:\n  - path: web/e2e/add-name.spec.ts\n    spec: odd/tasks/web.md#S2\n    reason: S2\n")
+
+	_, err := trustCheck(t, root)
+
+	if err == nil || !strings.Contains(err.Error(), ".gentle-ai/test-changes.yaml at HEAD") || !strings.Contains(err.Error(), "--base-ref") {
+		t.Fatalf("err = %v, want a refusal naming the unreadable base file and --base-ref", err)
+	}
+}
