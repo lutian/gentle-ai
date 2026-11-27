@@ -39,6 +39,10 @@ type DriverSpec struct {
 	AVD  string   `yaml:"avd,omitempty"`
 	Task string   `yaml:"task,omitempty"`
 	APK  string   `yaml:"apk,omitempty"`
+	// Artifacts are project-relative globs (** allowed) of evidence the
+	// command writes, such as screenshots or videos; they are copied into the
+	// run's artifact folder after the command, whether it passed or not.
+	Artifacts []string `yaml:"artifacts,omitempty"`
 	// Timeout is a Go duration; the driver is stopped and fails after it.
 	Timeout string `yaml:"timeout,omitempty"`
 }
@@ -102,7 +106,7 @@ func validateDrivers(drivers []DriverSpec) error {
 // driverFields lists, per kind, the fields a driver must set and the ones it
 // may set; any other field is a mistake worth reporting.
 var driverFields = map[string]struct{ required, optional []string }{
-	DriverCommand:    {required: []string{"run"}},
+	DriverCommand:    {required: []string{"run"}, optional: []string{"artifacts"}},
 	DriverAndroid:    {required: []string{"app", "flow"}, optional: []string{"avd", "task", "apk"}},
 	DriverHTTP:       {required: []string{"flow"}},
 	DriverPlaywright: {required: []string{"app", "flow"}},
@@ -124,7 +128,7 @@ func validateDriverFields(d DriverSpec) error {
 		sort.Strings(kinds)
 		return fmt.Errorf("drivers: %s has unknown kind %q (known: %s)", d.Name, d.Kind, strings.Join(kinds, ", "))
 	}
-	set := map[string]bool{"run": len(d.Run) > 0, "app": d.App != "", "flow": d.Flow != "", "avd": d.AVD != "", "task": d.Task != "", "apk": d.APK != ""}
+	set := map[string]bool{"run": len(d.Run) > 0, "app": d.App != "", "flow": d.Flow != "", "avd": d.AVD != "", "task": d.Task != "", "apk": d.APK != "", "artifacts": len(d.Artifacts) > 0}
 	allowed := map[string]bool{}
 	for _, field := range fields.required {
 		allowed[field] = true
@@ -135,7 +139,7 @@ func validateDriverFields(d DriverSpec) error {
 	for _, field := range fields.optional {
 		allowed[field] = true
 	}
-	for _, field := range []string{"run", "app", "flow", "avd", "task", "apk"} {
+	for _, field := range []string{"run", "app", "flow", "avd", "task", "apk", "artifacts"} {
 		if set[field] && !allowed[field] {
 			return fmt.Errorf("drivers: %s: %s drivers do not use %s; remove it", d.Name, d.Kind, field)
 		}
@@ -143,6 +147,9 @@ func validateDriverFields(d DriverSpec) error {
 	appAtRoot := d.App != "" && path.Clean(d.App) == "."
 	if (d.App != "" && !appAtRoot && !isProjectRelative(d.App)) || (d.Flow != "" && !isProjectRelative(d.Flow)) {
 		return fmt.Errorf("drivers: %s app and flow must be project-relative (app may be . for the project root)", d.Name)
+	}
+	if err := validateArtifactGlobs(d.Name, d.Artifacts); err != nil {
+		return err
 	}
 	if d.APK != "" && strings.HasPrefix(path.Clean(d.APK), "..") {
 		return fmt.Errorf("drivers: %s apk must be project-relative", d.Name)
@@ -229,9 +236,11 @@ func (commandDriver) Run(ctx context.Context, req RunRequest) DriverResult {
 	cmd.Stdout, cmd.Stderr = &output, &output
 	killProcessGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second
+	started := time.Now().Add(-time.Second)
 	runErr := cmd.Run()
 	reapProcessGroup(cmd)
-	result := DriverResult{Passed: runErr == nil, Artifacts: []string{logPath}}
+	collected := collectArtifacts(req.Root, req.ArtifactDir, filepath.Join(req.ArtifactDir, req.Spec.Name+"-artifacts"), req.Spec.Artifacts, started, &output)
+	result := DriverResult{Passed: runErr == nil, Artifacts: append([]string{logPath}, collected...)}
 	if runErr != nil {
 		result.Detail = runErr.Error()
 	}
