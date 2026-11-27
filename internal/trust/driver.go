@@ -10,7 +10,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -103,37 +102,61 @@ func validateDrivers(drivers []DriverSpec) error {
 	return nil
 }
 
-// driverFields lists, per kind, the fields a driver must set and the ones it
-// may set; any other field is a mistake worth reporting.
+// driverFields lists, per newer kind, the fields a driver must set and the
+// ones it may set; command and android keep their original rules and messages.
 var driverFields = map[string]struct{ required, optional []string }{
-	DriverCommand:    {required: []string{"run"}, optional: []string{"artifacts"}},
-	DriverAndroid:    {required: []string{"app", "flow"}, optional: []string{"avd", "task", "apk"}},
+	DriverCommand:    {},
+	DriverAndroid:    {},
 	DriverHTTP:       {required: []string{"flow"}},
 	DriverPlaywright: {required: []string{"app", "flow"}},
 }
 
-var driverFieldHelp = map[string]string{
-	"run":  "run (the command and its arguments)",
-	"app":  "app (the project folder)",
-	"flow": "flow (the file the driver runs)",
+// driverKinds keeps the order unknown-kind errors list them in.
+var driverKinds = []string{DriverCommand, DriverAndroid, DriverHTTP, DriverPlaywright}
+
+var driverFieldHelp = map[string]map[string]string{
+	DriverHTTP:       {"flow": "flow (a YAML file of HTTP steps)"},
+	DriverPlaywright: {"app": "app (the folder with the project's package.json)", "flow": "flow (the Playwright spec file)"},
 }
 
 func validateDriverFields(d DriverSpec) error {
 	fields, known := driverFields[d.Kind]
 	if !known {
-		kinds := make([]string, 0, len(driverFields))
-		for kind := range driverFields {
-			kinds = append(kinds, kind)
-		}
-		sort.Strings(kinds)
-		return fmt.Errorf("drivers: %s has unknown kind %q (known: %s)", d.Name, d.Kind, strings.Join(kinds, ", "))
+		return fmt.Errorf("drivers: %s has unknown kind %q (known: %s)", d.Name, d.Kind, strings.Join(driverKinds, ", "))
 	}
 	set := map[string]bool{"run": len(d.Run) > 0, "app": d.App != "", "flow": d.Flow != "", "avd": d.AVD != "", "task": d.Task != "", "apk": d.APK != "", "artifacts": len(d.Artifacts) > 0}
+	switch d.Kind {
+	case DriverCommand:
+		if !set["run"] {
+			return fmt.Errorf("drivers: %s needs run (the command and its arguments)", d.Name)
+		}
+		if set["app"] || set["flow"] || set["avd"] || set["task"] || set["apk"] {
+			return fmt.Errorf("drivers: %s sets app, flow, avd, task or apk, which are only for android drivers", d.Name)
+		}
+		return validateArtifactGlobs(d.Name, d.Artifacts)
+	case DriverAndroid:
+		if !set["app"] {
+			return fmt.Errorf("drivers: %s needs app (the Gradle project folder)", d.Name)
+		}
+		if !set["flow"] {
+			return fmt.Errorf("drivers: %s needs flow (a Maestro flow file)", d.Name)
+		}
+		if !isProjectRelative(d.App) || !isProjectRelative(d.Flow) || (d.APK != "" && strings.HasPrefix(path.Clean(d.APK), "..")) {
+			return fmt.Errorf("drivers: %s app, flow and apk must be project-relative", d.Name)
+		}
+		if set["run"] {
+			return fmt.Errorf("drivers: %s sets run, which is only for command drivers", d.Name)
+		}
+		if set["artifacts"] {
+			return fmt.Errorf("drivers: %s sets artifacts, which is only for command drivers", d.Name)
+		}
+		return nil
+	}
 	allowed := map[string]bool{}
 	for _, field := range fields.required {
 		allowed[field] = true
 		if !set[field] {
-			return fmt.Errorf("drivers: %s needs %s", d.Name, driverFieldHelp[field])
+			return fmt.Errorf("drivers: %s needs %s", d.Name, driverFieldHelp[d.Kind][field])
 		}
 	}
 	for _, field := range fields.optional {
@@ -147,12 +170,6 @@ func validateDriverFields(d DriverSpec) error {
 	appAtRoot := d.App != "" && path.Clean(d.App) == "."
 	if (d.App != "" && !appAtRoot && !isProjectRelative(d.App)) || (d.Flow != "" && !isProjectRelative(d.Flow)) {
 		return fmt.Errorf("drivers: %s app and flow must be project-relative (app may be . for the project root)", d.Name)
-	}
-	if err := validateArtifactGlobs(d.Name, d.Artifacts); err != nil {
-		return err
-	}
-	if d.APK != "" && strings.HasPrefix(path.Clean(d.APK), "..") {
-		return fmt.Errorf("drivers: %s apk must be project-relative", d.Name)
 	}
 	return nil
 }

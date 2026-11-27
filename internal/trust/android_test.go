@@ -222,7 +222,7 @@ func TestParseConfigValidatesAndroidDrivers(t *testing.T) {
 		"drivers:\n  - name: a\n    kind: android\n    flow: f.yaml\n":                "needs app",
 		"drivers:\n  - name: a\n    kind: android\n    app: android\n":                "needs flow",
 		"drivers:\n  - name: a\n    kind: android\n    app: ../x\n    flow: f.yaml\n": "project-relative",
-		"drivers:\n  - name: a\n    kind: command\n    run: [x]\n    app: android\n":  "command drivers do not use app",
+		"drivers:\n  - name: a\n    kind: command\n    run: [x]\n    app: android\n":  "only for android",
 	} {
 		if _, err := ParseConfig([]byte("version: 1\nenabled: true\n" + body)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("ParseConfig(%q) error = %v, want %q", body, err, want)

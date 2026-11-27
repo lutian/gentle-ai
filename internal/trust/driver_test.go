@@ -156,3 +156,25 @@ func TestRunDriverTimeoutDoesNotWaitForBackgroundChildren(t *testing.T) {
 		t.Fatalf("result = %#v, want a timeout failure", result)
 	}
 }
+
+// The per-kind table must not change what configs rejected before the http
+// and playwright kinds existed print.
+func TestParseConfigKeepsTheExistingDriverMessages(t *testing.T) {
+	for body, want := range map[string]string{
+		"  - name: a\n    kind: command\n":                                             "drivers: a needs run (the command and its arguments)",
+		"  - name: a\n    kind: command\n    run: [x]\n    app: android\n":             "drivers: a sets app, flow, avd, task or apk, which are only for android drivers",
+		"  - name: a\n    kind: command\n    run: [x]\n    avd: pixel\n":               "drivers: a sets app, flow, avd, task or apk, which are only for android drivers",
+		"  - name: a\n    kind: android\n    flow: f.yaml\n":                           "drivers: a needs app (the Gradle project folder)",
+		"  - name: a\n    kind: android\n    app: android\n":                           "drivers: a needs flow (a Maestro flow file)",
+		"  - name: a\n    kind: android\n    app: ../android\n    flow: f.yaml\n":      "drivers: a app, flow and apk must be project-relative",
+		"  - name: a\n    kind: android\n    app: .\n    flow: f.yaml\n":               "drivers: a app, flow and apk must be project-relative",
+		"  - name: a\n    kind: android\n    app: a\n    flow: f\n    apk: ../x.apk\n": "drivers: a app, flow and apk must be project-relative",
+		"  - name: a\n    kind: android\n    app: a\n    flow: f\n    run: [x]\n":      "drivers: a sets run, which is only for command drivers",
+		"  - name: a\n    kind: robot\n":                                               `drivers: a has unknown kind "robot" (known: command, android, http, playwright)`,
+	} {
+		_, err := ParseConfig([]byte("version: 1\nenabled: true\ndrivers:\n" + body))
+		if err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("ParseConfig(%q) error = %v, want it to end with %q", body, err, want)
+		}
+	}
+}
