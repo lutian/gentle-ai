@@ -141,3 +141,18 @@ func TestParseConfigValidatesDriverTimeout(t *testing.T) {
 		t.Fatalf("ParseConfig error = %v", err)
 	}
 }
+
+func TestRunDriverTimeoutDoesNotWaitForBackgroundChildren(t *testing.T) {
+	dir := t.TempDir()
+	spec := DriverSpec{Name: "spawner", Kind: DriverCommand, Run: []string{"sh", "-c", "echo started; sleep 30 & sleep 30"}, Timeout: "200ms"}
+
+	start := time.Now()
+	result := RunDriver(context.Background(), RunRequest{Root: dir, ArtifactDir: filepath.Join(dir, "out"), Spec: spec})
+
+	if elapsed := time.Since(start); elapsed > 8*time.Second {
+		t.Fatalf("driver returned after %s, want it stopped soon after the timeout even with a background child", elapsed)
+	}
+	if result.Passed || !strings.HasPrefix(result.Detail, "timed out after 200ms") {
+		t.Fatalf("result = %#v, want a timeout failure", result)
+	}
+}

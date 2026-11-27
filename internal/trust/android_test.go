@@ -12,6 +12,8 @@ import (
 
 type fakeAndroid struct {
 	emulatorExits bool
+	blockMaestro  bool
+	cancelledAt   []string
 	devices       string
 	maestroErr    error
 	calls         []string
@@ -19,9 +21,17 @@ type fakeAndroid struct {
 	stopped       int
 }
 
-func (f *fakeAndroid) Run(_ context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
+func (f *fakeAndroid) Run(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
 	call := filepath.Base(name) + " " + strings.Join(args, " ")
 	f.calls = append(f.calls, call)
+	if f.blockMaestro && strings.HasPrefix(call, "maestro") {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if ctx.Err() != nil {
+		f.cancelledAt = append(f.cancelledAt, call)
+		return nil, ctx.Err()
+	}
 	switch {
 	case strings.HasPrefix(call, "adb devices"):
 		return []byte("List of devices attached\n" + f.devices), nil
@@ -254,5 +264,29 @@ func TestFindAPKSkipsDanglingMatches(t *testing.T) {
 
 	if err != nil || apk != filepath.Join(out, "app-debug.apk") {
 		t.Fatalf("findAPK = %q, %v; want the real APK", apk, err)
+	}
+}
+
+func TestAndroidDriverKeepsArtifactsAndShutsDownWhenItTimesOut(t *testing.T) {
+	root := androidProject(t)
+	fake := &fakeAndroid{blockMaestro: true}
+	useFakeAndroid(t, fake)
+	spec := androidSpec()
+	spec.AVD = "gentle-trust-35"
+	spec.Timeout = "100ms"
+
+	result := RunDriver(context.Background(), RunRequest{Root: root, ArtifactDir: filepath.Join(root, "out"), Spec: spec})
+
+	if result.Passed || !strings.HasPrefix(result.Detail, "timed out after 100ms") {
+		t.Fatalf("result = %#v, want a timeout failure", result)
+	}
+	if len(fake.cancelledAt) > 0 {
+		t.Fatalf("cleanup ran with a cancelled context: %q", fake.cancelledAt)
+	}
+	if !containsArtifact(result.Artifacts, filepath.Join(root, "out", "answer-no.mp4")) {
+		t.Fatalf("artifacts = %q, want the recording of the timed out flow", result.Artifacts)
+	}
+	if indexOf(fake.calls, "adb -s emulator-5554 emu kill") < 0 {
+		t.Fatalf("calls = %q, want the emulator shut down", fake.calls)
 	}
 }

@@ -169,7 +169,11 @@ func RunDriver(ctx context.Context, req RunRequest) DriverResult {
 		result = driver.Run(runCtx, req)
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			result.Passed = false
-			result.Detail = fmt.Sprintf("timed out after %s", limit)
+			detail := fmt.Sprintf("timed out after %s", limit)
+			if result.Detail != "" {
+				detail += ": " + result.Detail
+			}
+			result.Detail = detail
 		}
 		cancel()
 	}
@@ -193,6 +197,8 @@ func (commandDriver) Run(ctx context.Context, req RunRequest) DriverResult {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
 	cmd.Stdout, cmd.Stderr = &output, &output
+	killProcessGroup(cmd)
+	cmd.WaitDelay = 2 * time.Second
 	runErr := cmd.Run()
 	result := DriverResult{Passed: runErr == nil, Artifacts: []string{logPath}}
 	if runErr != nil {

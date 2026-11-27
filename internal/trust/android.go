@@ -17,9 +17,10 @@ import (
 const DriverAndroid = "android"
 
 const (
-	defaultAndroidTask = ":app:assembleDebug"
-	defaultAndroidAPK  = "app/build/outputs/apk/debug/*.apk"
-	androidBootTimeout = 5 * time.Minute
+	defaultAndroidTask    = ":app:assembleDebug"
+	defaultAndroidAPK     = "app/build/outputs/apk/debug/*.apk"
+	androidBootTimeout    = 5 * time.Minute
+	androidCleanupTimeout = 2 * time.Minute
 )
 
 type toolRunner interface {
@@ -86,11 +87,13 @@ func androidTool(name string) string {
 }
 
 type androidRun struct {
-	ctx   context.Context
-	req   RunRequest
-	log   bytes.Buffer
-	adb   string
-	extra []string
+	ctx           context.Context
+	detached      bool
+	cancelCleanup context.CancelFunc
+	req           RunRequest
+	log           bytes.Buffer
+	adb           string
+	extra         []string
 }
 
 func (r *androidRun) run(dir string, env []string, name string, args ...string) ([]byte, error) {
@@ -105,6 +108,19 @@ func (r *androidRun) run(dir string, env []string, name string, args ...string) 
 	return out, err
 }
 
+// detach moves the remaining steps to a context the driver timeout does not
+// cancel, so a timed out flow still keeps its recording and screenshot and
+// still shuts the emulator down.
+func (r *androidRun) detach() {
+	if r.detached {
+		return
+	}
+	r.detached = true
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), androidCleanupTimeout)
+	r.ctx = ctx
+	r.cancelCleanup = cancel
+}
+
 func (r *androidRun) adbArgs(args ...string) []string {
 	return append(append([]string{}, r.extra...), args...)
 }
@@ -114,6 +130,9 @@ type androidDriver struct{}
 func (androidDriver) Run(ctx context.Context, req RunRequest) DriverResult {
 	r := &androidRun{ctx: ctx, req: req, adb: androidTool("adb")}
 	result := r.drive()
+	if r.cancelCleanup != nil {
+		r.cancelCleanup()
+	}
 	logPath := filepath.Join(req.ArtifactDir, req.Spec.Name+".log")
 	if err := os.WriteFile(logPath, r.log.Bytes(), 0o644); err == nil {
 		result.Artifacts = append([]string{logPath}, result.Artifacts...)
@@ -149,6 +168,7 @@ func (r *androidRun) drive() DriverResult {
 		serial = booted
 		r.extra = []string{"-s", serial}
 		defer func() {
+			r.detach()
 			_, _ = r.run(root, nil, r.adb, r.adbArgs("emu", "kill")...)
 			_ = stopEmulator()
 		}()
@@ -181,6 +201,7 @@ func (r *androidRun) drive() DriverResult {
 		artifacts = append(artifacts, junit)
 	}
 
+	r.detach()
 	if stopRecording != nil {
 		_, _ = r.run(root, nil, r.adb, r.adbArgs("shell", "pkill", "-INT", "screenrecord")...)
 		_ = stopRecording()

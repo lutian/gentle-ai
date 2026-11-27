@@ -127,8 +127,19 @@ func freePorts(names []string) (map[string]string, error) {
 	return ports, nil
 }
 
+// composeDown removes the project with its compose file when it still exists,
+// so named volumes are removed too. Without the file it removes the project by
+// name from an empty directory, so no other compose file is loaded instead.
 func composeDown(root string, state trustEnvState) ([]byte, error) {
-	return trustCompose(context.Background(), root, trustEnvVars(state), "compose", "-p", state.Project, "down", "-v", "--remove-orphans")
+	if info, err := os.Stat(state.Compose); err == nil && info.Mode().IsRegular() {
+		return trustCompose(context.Background(), root, trustEnvVars(state), "compose", "-p", state.Project, "-f", state.Compose, "down", "-v", "--remove-orphans")
+	}
+	empty, err := os.MkdirTemp("", "gtrust-down-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(empty)
+	return trustCompose(context.Background(), empty, trustEnvVars(state), "compose", "-p", state.Project, "down", "-v", "--remove-orphans")
 }
 
 func trustEnvVars(state trustEnvState) []string {

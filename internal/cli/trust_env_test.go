@@ -12,6 +12,7 @@ import (
 )
 
 type composeCall struct {
+	dir  string
 	args []string
 	env  map[string]string
 }
@@ -20,13 +21,13 @@ func fakeCompose(t *testing.T, fail string) *[]composeCall {
 	t.Helper()
 	var calls []composeCall
 	previous := trustCompose
-	trustCompose = func(_ context.Context, _ string, env []string, args ...string) ([]byte, error) {
+	trustCompose = func(_ context.Context, dir string, env []string, args ...string) ([]byte, error) {
 		values := map[string]string{}
 		for _, kv := range env {
 			key, value, _ := strings.Cut(kv, "=")
 			values[key] = value
 		}
-		calls = append(calls, composeCall{args: args, env: values})
+		calls = append(calls, composeCall{dir: dir, args: args, env: values})
 		if fail != "" && composeHas(args, fail) {
 			return []byte("compose exploded\n"), errors.New("exit status 1")
 		}
@@ -118,7 +119,7 @@ func TestRunTrustEnvDownRemovesTheProjectAndItsVolumes(t *testing.T) {
 		t.Fatalf("env down = %q, %v", out, err)
 	}
 	down := (*calls)[1].args
-	if !composeHas(down, "down") || !composeHas(down, "-v") || !composeHas(down, "--remove-orphans") || !composeHas(down, (*calls)[0].args[2]) {
+	if !composeHas(down, "down") || !composeHas(down, "-v") || !composeHas(down, "--remove-orphans") || !composeHas(down, (*calls)[0].args[2]) || !composeHas(down, filepath.Join(root, "api", "compose.yaml")) {
 		t.Fatalf("down args = %q, want the same project removed with volumes and orphans", down)
 	}
 	if _, err := runTrustCapture("env", "up", "--cwd", root, "--feature", "items"); err != nil {
@@ -270,8 +271,8 @@ func TestRunTrustEnvDownWorksWhenTheComposeFileIsGone(t *testing.T) {
 	if _, err := runTrustCapture("env", "down", "--cwd", root, "--feature", "items"); err != nil {
 		t.Fatal(err)
 	}
-	if composeHas((*calls)[1].args, "-f") {
-		t.Fatalf("down args = %q, want the project removed by name without the compose file", (*calls)[1].args)
+	if composeHas((*calls)[1].args, "-f") || (*calls)[1].dir == root {
+		t.Fatalf("down = %q in %s, want the project removed by name outside the project, so no other compose file is loaded", (*calls)[1].args, (*calls)[1].dir)
 	}
 }
 
