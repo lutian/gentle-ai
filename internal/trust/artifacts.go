@@ -16,14 +16,11 @@ import (
 // collects evidence with.
 func validateArtifactGlobs(name string, globs []string) error {
 	for _, glob := range globs {
-		clean := path.Clean(glob)
-		if glob == "" || path.IsAbs(glob) || clean == ".." || strings.HasPrefix(clean, "../") {
-			return fmt.Errorf("drivers: %s artifacts must be project-relative, got %q", name, glob)
-		}
-		for _, segment := range strings.Split(clean, "/") {
-			if _, err := path.Match(segment, ""); err != nil {
-				return fmt.Errorf("drivers: %s has an invalid artifacts pattern %q: %v", name, glob, err)
+		if err := validRelGlob(glob); err != nil {
+			if strings.HasPrefix(err.Error(), "invalid") {
+				return fmt.Errorf("drivers: %s has an invalid artifacts pattern: %v", name, err)
 			}
+			return fmt.Errorf("drivers: %s artifacts %v", name, err)
 		}
 	}
 	return nil

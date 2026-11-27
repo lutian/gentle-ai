@@ -24,6 +24,12 @@ USAGE
   gentle-ai trust pre-push --cwd <project-root> [--remote <name>]
   gentle-ai trust env <up|down> --cwd <project-root> --feature <name>
   gentle-ai trust run --cwd <project-root> --feature <name> [--json]
+  gentle-ai trust kit list [--cwd <project-root>] [--json]
+  gentle-ai trust kit show <stack>
+  gentle-ai trust kit save <stack> --cwd <project-root> --driver <name>
+                           --detect <file>... --file <glob>...
+                           [--requires <program>]... [--setup <command>]... [--force]
+  gentle-ai trust kit apply <stack> --cwd <project-root>
 
 COMMANDS
   init      Create .gentle-ai/trust.yaml and record existing violations in
@@ -44,6 +50,12 @@ COMMANDS
             free host port; state lives under the git directory)
   run       Run every configured driver against the feature environment and
             store logs and report.json under the git directory
+  kit       Reuse a test base across projects: save copies a working driver
+            and its test files into the per-developer kit store
+            ($GENTLE_AI_TRUST_KITS, else $XDG_DATA_HOME or ~/.local/share
+            under gentle-ai/trust/kits); list shows the kits and which fit
+            the project; apply copies a kit's files without replacing any
+            the project has and prints the driver entry to add
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
@@ -68,7 +80,7 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json]"
+const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json] | gentle-ai trust kit <list|show|save|apply> ..."
 
 type trustOptions struct {
 	json    bool
@@ -116,6 +128,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 	}
 	if args[0] == "env" {
 		return runTrustEnv(args, stdout)
+	}
+	if args[0] == "kit" {
+		return runTrustKit(args, stdout)
 	}
 	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
 		return errors.New(trustUsage)
