@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gentleman-programming/gentle-ai/v5/internal/trust"
 )
@@ -21,6 +23,13 @@ const (
 	trustCIFeature      = "ci"
 	trustCIDefaultRepo  = "https://github.com/Gentleman-Programming/gentle-ai"
 	trustCIDefaultRef   = "main"
+	// trustCISetupMinutes covers checkout, the gentle-ai build and toolchain
+	// installs; trustCIMinJobMinutes keeps small projects at an hour.
+	trustCISetupMinutes  = 30
+	trustCIMinJobMinutes = 60
+	// trustCIAndroidAPILevel is the emulator image the runner boots; 35 is
+	// Android 15, current on GitHub's ubuntu runners.
+	trustCIAndroidAPILevel = 35
 )
 
 var (
@@ -76,12 +85,15 @@ func runTrustCI(args []string, stdout io.Writer) error {
 		}
 	}
 	target := filepath.Join(root, filepath.FromSlash(trustCIWorkflowPath))
-	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("trust ci: %s is a symlink; remove it and rerun 'gentle-ai trust ci init --cwd %s'", trustCIWorkflowPath, root)
-	} else if err == nil && !force {
+	for _, rel := range []string{".github", ".github/workflows", trustCIWorkflowPath} {
+		if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel))); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("trust ci: %s is a symlink, so the workflow could land outside the project; replace it with a real folder or file and rerun 'gentle-ai trust ci init --cwd %s'", rel, root)
+		}
+	}
+	if _, err := os.Lstat(target); err == nil && !force {
 		return fmt.Errorf("trust ci: %s already exists; review it, or rerun 'gentle-ai trust ci init --cwd %s --force' to replace it", trustCIWorkflowPath, root)
 	}
-	workflow, commandDrivers := trustCIWorkflow(cfg, repo, ref)
+	workflow := trustCIWorkflow(cfg, repo, ref)
 	var described []string
 	for _, d := range cfg.Drivers {
 		if d.Kind != trust.DriverCommand {
@@ -100,22 +112,24 @@ func runTrustCI(args []string, stdout io.Writer) error {
 		return fmt.Errorf("trust ci: write %s: %w", target, err)
 	}
 	_, _ = fmt.Fprintf(stdout, "trust ci: wrote %s (gentle-ai from %s at %s); commit it to run the drivers on every pull request\n", trustCIWorkflowPath, repo, ref)
-	if commandDrivers != "" {
+	if len(described) > 0 {
 		_, _ = fmt.Fprintf(stdout, "warning: add the toolchain for command drivers to the workflow: %s\n", strings.Join(described, ", "))
 	}
 	return nil
 }
 
 // trustCIWorkflow renders the GitHub Actions workflow for the configured
-// drivers and returns the command drivers whose toolchain it cannot know.
+// drivers.
 // Only validated values reach it: driver names, app folders matching
 // trustCIPathPattern, and the checked repository and ref, which are quoted.
-func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
+func trustCIWorkflow(cfg trust.Config, repo, ref string) string {
 	var apps []string
 	seenApp := map[string]bool{}
 	var android bool
 	var commands []string
+	var budget time.Duration
 	for _, d := range cfg.Drivers {
+		budget += d.RunTimeout()
 		switch d.Kind {
 		case trust.DriverPlaywright:
 			app := path.Clean(d.App)
@@ -130,7 +144,6 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
 		}
 	}
 	sort.Strings(apps)
-	commandDrivers := strings.Join(commands, ", ")
 	run := "gentle-ai trust run --cwd . --feature " + trustCIFeature + " --json > trust-run.json"
 
 	var b strings.Builder
@@ -149,7 +162,7 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
 	w("jobs:")
 	w("  trust:")
 	w("    runs-on: ubuntu-latest")
-	w("    timeout-minutes: 60")
+	w("    timeout-minutes: %d", trustCIJobMinutes(budget))
 	w("    env:")
 	w("      GENTLE_AI_REPO: %s", strconv.Quote(repo))
 	w("      GENTLE_AI_REF: %s", strconv.Quote(ref))
@@ -174,7 +187,7 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
 		w("          node-version: lts/*")
 		for _, app := range apps {
 			w("      - name: Install Playwright in %s", app)
-			w("        working-directory: %s", app)
+			w("        working-directory: %s", strconv.Quote(app))
 			w("        run: |")
 			w("          if [ -f package-lock.json ]; then npm ci; else npm install; fi")
 			w("          npx playwright install --with-deps chromium")
@@ -197,8 +210,8 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
 		w("          sudo udevadm trigger --name-match=kvm")
 		w("          ls -l /dev/kvm")
 	}
-	if commandDrivers != "" {
-		w("      # Set up what these command drivers need: %s", commandDrivers)
+	if len(commands) > 0 {
+		w("      # Set up what these command drivers need: %s", strings.Join(commands, ", "))
 	}
 	w("      - name: Check the guardrails")
 	w("        env:")
@@ -217,7 +230,7 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
 	if android {
 		w("        uses: reactivecircus/android-emulator-runner@v2")
 		w("        with:")
-		w("          api-level: 35")
+		w("          api-level: %d", trustCIAndroidAPILevel)
 		w("          arch: x86_64")
 		w("          target: google_apis")
 		w("          disable-animations: true")
@@ -245,5 +258,15 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
 		w("        if: always()")
 		w("        run: gentle-ai trust env down --cwd . --feature %s", trustCIFeature)
 	}
-	return b.String(), commandDrivers
+	return b.String()
+}
+
+// trustCIJobMinutes leaves the drivers, which run one after another, their
+// whole timeout plus trustCISetupMinutes for checkout and toolchain installs.
+func trustCIJobMinutes(drivers time.Duration) int {
+	minutes := int(math.Ceil(drivers.Minutes())) + trustCISetupMinutes
+	if minutes < trustCIMinJobMinutes {
+		return trustCIMinJobMinutes
+	}
+	return minutes
 }

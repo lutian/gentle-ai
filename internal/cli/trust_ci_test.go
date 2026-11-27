@@ -96,7 +96,7 @@ func TestRunTrustCIInitAddsTheToolchainEachDriverKindNeeds(t *testing.T) {
 	}
 	w := parseWorkflow(t, content)
 	for _, want := range []string{
-		"actions/setup-node@v4", "working-directory: web", "npx playwright install --with-deps chromium",
+		"actions/setup-node@v4", "working-directory: \"web\"", "npx playwright install --with-deps chromium",
 		"actions/setup-java@v4", "get.maestro.mobile.dev", "/dev/kvm", "reactivecircus/android-emulator-runner@v2",
 		"GENTLE_AI_REPO: \"https://github.com/Gentleman-Programming/gentle-ai\"", "GENTLE_AI_REF: \"main\"",
 	} {
@@ -230,5 +230,65 @@ func TestRunTrustCIInitDoesNotWriteThroughASymlink(t *testing.T) {
 	got, _ := os.ReadFile(outside)
 	if err == nil || !strings.Contains(err.Error(), "symlink") || string(got) != "outside\n" {
 		t.Fatalf("err = %v, outside file now %q", err, got)
+	}
+}
+
+func TestRunTrustCIInitDoesNotWriteThroughASymlinkedFolder(t *testing.T) {
+	for _, link := range []string{".github", ".github/workflows"} {
+		root := newTrustEnvProject(t, "drivers:\n  - name: items\n    kind: http\n    flow: api/.trust/items.yaml\n")
+		outside := t.TempDir()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filepath.FromSlash(link))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := runTrustCapture("ci", "init", "--cwd", root)
+
+		entries, _ := os.ReadDir(outside)
+		if err == nil || !strings.Contains(err.Error(), link+" is a symlink") || len(entries) != 0 {
+			t.Fatalf("%s: err = %v, outside folder holds %d entries", link, err, len(entries))
+		}
+	}
+}
+
+func TestRunTrustCIInitWritesTheAppFolderAsAString(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\ndrivers:\n  - name: web\n    kind: playwright\n    app: \"null\"\n    flow: null/e2e/a.spec.ts\n")
+
+	_, content, err := runCI(t, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := stepNamed(parseWorkflow(t, content), "Install Playwright in null")
+	if dir, ok := step["working-directory"].(string); !ok || dir != "null" {
+		t.Fatalf("working-directory = %#v, want the string null", step["working-directory"])
+	}
+}
+
+func TestRunTrustCIInitSizesTheJobTimeoutFromTheDrivers(t *testing.T) {
+	for config, want := range map[string]int{
+		"drivers:\n  - name: items\n    kind: http\n    flow: a.yaml\n": 60,
+		"drivers:\n  - name: a\n    kind: http\n    flow: a.yaml\n    timeout: 45m\n  - name: b\n    kind: http\n    flow: b.yaml\n    timeout: 45m\n  - name: c\n    kind: http\n    flow: c.yaml\n": 150,
+	} {
+		root := newTrustGitRoot(t)
+		enableTrust(t, root, "version: 1\nenabled: true\n"+config)
+
+		_, content, err := runCI(t, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var w struct {
+			Jobs map[string]struct {
+				Timeout int `yaml:"timeout-minutes"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal([]byte(content), &w); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.Jobs["trust"].Timeout; got != want {
+			t.Fatalf("config %q: timeout-minutes = %d, want %d", config, got, want)
+		}
 	}
 }

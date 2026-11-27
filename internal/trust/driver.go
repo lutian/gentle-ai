@@ -49,6 +49,9 @@ type DriverSpec struct {
 // DefaultDriverTimeout bounds a driver that sets no timeout.
 const DefaultDriverTimeout = 30 * time.Minute
 
+// RunTimeout is how long the driver may run before it is stopped.
+func (d DriverSpec) RunTimeout() time.Duration { return d.timeout() }
+
 func (d DriverSpec) timeout() time.Duration {
 	if value, err := time.ParseDuration(d.Timeout); err == nil && value > 0 {
 		return value
