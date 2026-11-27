@@ -1,0 +1,18 @@
+base_url: http://127.0.0.1:${TRUST_API_PORT}
+steps:
+  - name: create a
+    method: POST
+    path: /items
+    json: {name: a}
+    expect: {status: 201}
+  - name: create b
+    method: POST
+    path: /items
+    json: {name: b}
+    expect: {status: 201}
+  - name: get item 1
+    method: GET
+    path: /items/1
+    expect:
+      status: 200
+      json: {id: 1, name: a}

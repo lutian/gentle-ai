@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -91,31 +92,60 @@ func validateDrivers(drivers []DriverSpec) error {
 				return fmt.Errorf("drivers: %s timeout %q must be a positive duration such as 90s or 10m", d.Name, d.Timeout)
 			}
 		}
-		androidOnly := d.App != "" || d.Flow != "" || d.AVD != "" || d.Task != "" || d.APK != ""
-		switch d.Kind {
-		case DriverCommand:
-			if len(d.Run) == 0 {
-				return fmt.Errorf("drivers: %s needs run (the command and its arguments)", d.Name)
-			}
-			if androidOnly {
-				return fmt.Errorf("drivers: %s sets app, flow, avd, task or apk, which are only for android drivers", d.Name)
-			}
-		case DriverAndroid:
-			if d.App == "" {
-				return fmt.Errorf("drivers: %s needs app (the Gradle project folder)", d.Name)
-			}
-			if d.Flow == "" {
-				return fmt.Errorf("drivers: %s needs flow (a Maestro flow file)", d.Name)
-			}
-			if !isProjectRelative(d.App) || !isProjectRelative(d.Flow) || (d.APK != "" && strings.HasPrefix(path.Clean(d.APK), "..")) {
-				return fmt.Errorf("drivers: %s app, flow and apk must be project-relative", d.Name)
-			}
-			if len(d.Run) > 0 {
-				return fmt.Errorf("drivers: %s sets run, which is only for command drivers", d.Name)
-			}
-		default:
-			return fmt.Errorf("drivers: %s has unknown kind %q (known: %s, %s)", d.Name, d.Kind, DriverCommand, DriverAndroid)
+		if err := validateDriverFields(d); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// driverFields lists, per kind, the fields a driver must set and the ones it
+// may set; any other field is a mistake worth reporting.
+var driverFields = map[string]struct{ required, optional []string }{
+	DriverCommand:    {required: []string{"run"}},
+	DriverAndroid:    {required: []string{"app", "flow"}, optional: []string{"avd", "task", "apk"}},
+	DriverHTTP:       {required: []string{"flow"}},
+	DriverPlaywright: {required: []string{"app", "flow"}},
+}
+
+var driverFieldHelp = map[string]string{
+	"run":  "run (the command and its arguments)",
+	"app":  "app (the project folder)",
+	"flow": "flow (the file the driver runs)",
+}
+
+func validateDriverFields(d DriverSpec) error {
+	fields, known := driverFields[d.Kind]
+	if !known {
+		kinds := make([]string, 0, len(driverFields))
+		for kind := range driverFields {
+			kinds = append(kinds, kind)
+		}
+		sort.Strings(kinds)
+		return fmt.Errorf("drivers: %s has unknown kind %q (known: %s)", d.Name, d.Kind, strings.Join(kinds, ", "))
+	}
+	set := map[string]bool{"run": len(d.Run) > 0, "app": d.App != "", "flow": d.Flow != "", "avd": d.AVD != "", "task": d.Task != "", "apk": d.APK != ""}
+	allowed := map[string]bool{}
+	for _, field := range fields.required {
+		allowed[field] = true
+		if !set[field] {
+			return fmt.Errorf("drivers: %s needs %s", d.Name, driverFieldHelp[field])
+		}
+	}
+	for _, field := range fields.optional {
+		allowed[field] = true
+	}
+	for _, field := range []string{"run", "app", "flow", "avd", "task", "apk"} {
+		if set[field] && !allowed[field] {
+			return fmt.Errorf("drivers: %s: %s drivers do not use %s; remove it", d.Name, d.Kind, field)
+		}
+	}
+	appAtRoot := d.App != "" && path.Clean(d.App) == "."
+	if (d.App != "" && !appAtRoot && !isProjectRelative(d.App)) || (d.Flow != "" && !isProjectRelative(d.Flow)) {
+		return fmt.Errorf("drivers: %s app and flow must be project-relative (app may be . for the project root)", d.Name)
+	}
+	if d.APK != "" && strings.HasPrefix(path.Clean(d.APK), "..") {
+		return fmt.Errorf("drivers: %s apk must be project-relative", d.Name)
 	}
 	return nil
 }
@@ -152,7 +182,7 @@ type Driver interface {
 	Run(ctx context.Context, req RunRequest) DriverResult
 }
 
-var drivers = map[string]Driver{DriverCommand: commandDriver{}, DriverAndroid: androidDriver{}}
+var drivers = map[string]Driver{DriverCommand: commandDriver{}, DriverAndroid: androidDriver{}, DriverHTTP: httpDriver{}, DriverPlaywright: playwrightDriver{}}
 
 // RunDriver dispatches the request to the driver registered for its kind.
 func RunDriver(ctx context.Context, req RunRequest) DriverResult {
