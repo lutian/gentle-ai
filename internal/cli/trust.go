@@ -287,6 +287,11 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	mapViolations, err := trust.CheckFeatureMap(root, cfg, files)
+	if err != nil {
+		return err
+	}
+	meta = append(meta, mapViolations...)
 	result := trust.ApplyBaseline(violations, current)
 	return reportTrustCheck(root, opts, stdout, append(meta, result.Blocking...), result)
 }

@@ -30,6 +30,9 @@ type Config struct {
 	Guardrails  Guardrails   `yaml:"guardrails,omitempty"`
 	Environment Environment  `yaml:"environment,omitempty"`
 	Drivers     []DriverSpec `yaml:"drivers,omitempty"`
+	// FeatureMap is the project-relative feature map that trust check keeps
+	// current; empty leaves the map unchecked.
+	FeatureMap string `yaml:"feature_map,omitempty"`
 }
 
 // ConfigPath returns the absolute configuration path for a project root.
@@ -74,6 +77,9 @@ func ParseConfig(content []byte) (Config, error) {
 	}
 	if err := validateDrivers(cfg.Drivers); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
+	}
+	if cfg.FeatureMap != "" && validRelGlob(cfg.FeatureMap) != nil {
+		return Config{}, fmt.Errorf("%s: feature_map must be project-relative, got %q", ConfigRelPath, cfg.FeatureMap)
 	}
 	return cfg, nil
 }

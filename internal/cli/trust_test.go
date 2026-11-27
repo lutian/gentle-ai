@@ -462,3 +462,28 @@ func TestRunTrustInitRemovesConfigWhenBaselineCannotBeWritten(t *testing.T) {
 		t.Fatalf("trust.yaml stat = %v, want removed so init can be rerun", statErr)
 	}
 }
+
+func TestRunTrustCheckBlocksAStaleFeatureMap(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\nfeature_map: .gentle-ai/feature-map.yaml\n")
+	writeProjectFile(t, root, "src/cart.ts", "export const cart = 1\n")
+	writeProjectFile(t, root, ".gentle-ai/feature-map.yaml", "version: 1\nroots: [src]\nfeatures:\n  - name: cart\n    summary: Holds the items to buy\n    where: Header -> Cart icon\n    usage: Click the icon to see the items\n    paths: [src/cart.ts]\n")
+	var out bytes.Buffer
+	if err := RunTrust([]string{"check", "--cwd", root}, &out); err != nil {
+		t.Fatalf("fresh map: err = %v, output %s", err, out.String())
+	}
+
+	writeProjectFile(t, root, "src/checkout.ts", "export const checkout = 1\n")
+	out.Reset()
+	err := RunTrust([]string{"check", "--cwd", root}, &out)
+
+	if err == nil || !strings.Contains(out.String(), "src/checkout.ts") || !strings.Contains(out.String(), "feature-map-stale") {
+		t.Fatalf("err = %v, output %s; want the uncovered file to block", err, out.String())
+	}
+	if err := RunTrust([]string{"baseline", "--cwd", root, "--tighten"}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if baseline, _ := os.ReadFile(filepath.Join(root, ".gentle-ai", "guardrails-baseline.txt")); strings.Contains(string(baseline), "feature-map-stale") {
+		t.Fatalf("the baseline absorbed a stale map: %s", baseline)
+	}
+}
