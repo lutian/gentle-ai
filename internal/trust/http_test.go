@@ -156,9 +156,10 @@ func TestHTTPDriverRejectsAnInvalidFlow(t *testing.T) {
 	for flow, want := range map[string]string{
 		"steps: []\n":                     "base_url",
 		"base_url: http://x\nsteps: []\n": "no steps",
-		"base_url: http://x\nsteps:\n  - name: a\n    path: /a\n":                 "needs method",
-		"base_url: http://x\nsteps:\n  - name: a\n    method: GET\n    path: a\n": "must start with /",
-		"base_url: http://x\nunknown: 1\n":                                        "unknown",
+		"base_url: http://x\nsteps:\n  - name: a\n    path: /a\n":                  "needs method",
+		"base_url: http://x\nsteps:\n  - name: a\n    method: GET\n    path: a\n":  "must start with /",
+		"base_url: http://x\nsteps:\n  - name: a\n    method: GET\n    path: /a\n": "step a needs expect.status",
+		"base_url: http://x\nunknown: 1\n":                                         "unknown",
 	} {
 		root := httpProject(t, flow)
 		result := RunDriver(context.Background(), RunRequest{Root: root, ArtifactDir: filepath.Join(root, "out"), Spec: DriverSpec{Name: "items", Kind: DriverHTTP, Flow: "api/.trust/items.yaml"}})

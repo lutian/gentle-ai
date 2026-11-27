@@ -184,3 +184,57 @@ func TestRunTrustKitApplyWarnsWhenTheKitDoesNotFit(t *testing.T) {
 		}
 	}
 }
+
+func TestRunTrustKitApplyNeverWritesThroughProjectSymlinks(t *testing.T) {
+	useKitStore(t)
+	saveAngularKit(t, angularProject(t))
+	other := newTrustGitRoot(t)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(other, "e2e")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "missing.ts"), filepath.Join(other, "playwright.config.ts")); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runKit(t, "apply", "angular", "--cwd", other)
+	if err != nil {
+		t.Fatalf("apply error = %v, output %s", err, out)
+	}
+	for _, want := range []string{"skipped e2e/add-name.spec.ts (e2e is a symlink in the project)", "skipped e2e/helpers/form.ts (e2e is a symlink in the project)", "skipped playwright.config.ts (playwright.config.ts is a symlink in the project)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("apply = %s, want %q", out, want)
+		}
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("apply wrote outside the project: %v", entries)
+	}
+}
+
+func TestRunTrustKitListSkipsABrokenKitAndListsTheRest(t *testing.T) {
+	store := useKitStore(t)
+	saveAngularKit(t, angularProject(t))
+	writeProjectFile(t, store, "broken/kit.yaml", "version: [\n")
+
+	out, err := runKit(t, "list")
+	if err != nil || !strings.Contains(out, "angular") || !strings.Contains(out, "warning: skipped kit broken:") {
+		t.Fatalf("list = %q, %v; want angular listed and broken reported", out, err)
+	}
+	out, err = runKit(t, "list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Kits    []struct{ Stack string } `json:"kits"`
+		Skipped []struct {
+			Stack string `json:"stack"`
+			Error string `json:"error"`
+		} `json:"skipped"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Kits) != 1 || len(report.Skipped) != 1 || report.Skipped[0].Stack != "broken" || report.Skipped[0].Error == "" {
+		t.Fatalf("report = %#v", report)
+	}
+}

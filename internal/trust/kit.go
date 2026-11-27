@@ -59,8 +59,11 @@ type KitApplied struct {
 	Added     []string
 	Kept      []string
 	Unchanged []string
-	Missing   []string
-	Unfit     []string
+	// Skipped maps a kit file to the project symlink that kept it from being
+	// written, so apply never writes outside the project.
+	Skipped map[string]string
+	Missing []string
+	Unfit   []string
 }
 
 // KitStoreDir returns the per-developer kit folder.
@@ -115,32 +118,41 @@ func LoadKit(stack string) (Kit, string, error) {
 	return kit, dir, nil
 }
 
-// ListKits returns every kit in the store, sorted by stack.
-func ListKits() ([]Kit, error) {
+// KitProblem names a kit the store holds but cannot read.
+type KitProblem struct {
+	Stack string `json:"stack"`
+	Error string `json:"error"`
+}
+
+// ListKits returns every readable kit in the store, sorted by stack, and the
+// kits it had to skip.
+func ListKits() ([]Kit, []KitProblem, error) {
 	store, err := KitStoreDir()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	entries, err := os.ReadDir(store)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("trust kit: read %s: %w", store, err)
+		return nil, nil, fmt.Errorf("trust kit: read %s: %w", store, err)
 	}
 	var kits []Kit
+	var problems []KitProblem
 	for _, entry := range entries {
 		if !entry.IsDir() || !ValidFeatureName(entry.Name()) {
 			continue
 		}
 		kit, _, err := LoadKit(entry.Name())
 		if err != nil {
-			return nil, err
+			problems = append(problems, KitProblem{Stack: entry.Name(), Error: err.Error()})
+			continue
 		}
 		kits = append(kits, kit)
 	}
 	sort.Slice(kits, func(i, j int) bool { return kits[i].Stack < kits[j].Stack })
-	return kits, nil
+	return kits, problems, nil
 }
 
 // KitFits reports the detection files a project lacks; none means it fits.
@@ -322,6 +334,15 @@ func ApplyKit(stack, root string) (KitApplied, error) {
 		}
 		src := filepath.Join(dir, kitFilesDir, filepath.FromSlash(rel))
 		dst := filepath.Join(root, filepath.FromSlash(rel))
+		if link, err := projectSymlink(root, rel); err != nil {
+			return applied, fmt.Errorf("trust kit: inspect %s: %w; fix it and rerun 'gentle-ai trust kit apply %s --cwd %s'", dst, err, stack, root)
+		} else if link != "" {
+			if applied.Skipped == nil {
+				applied.Skipped = map[string]string{}
+			}
+			applied.Skipped[rel] = link
+			continue
+		}
 		if existing, err := os.ReadFile(dst); err == nil {
 			stored, readErr := os.ReadFile(src)
 			if readErr == nil && bytes.Equal(existing, stored) {
@@ -339,6 +360,26 @@ func ApplyKit(stack, root string) (KitApplied, error) {
 		applied.Added = append(applied.Added, rel)
 	}
 	return applied, nil
+}
+
+// projectSymlink returns the first part of rel, inside root, that is a
+// symlink (dangling ones included), or "" when the path has none.
+func projectSymlink(root, rel string) (string, error) {
+	parts := strings.Split(rel, "/")
+	for i := range parts {
+		sub := strings.Join(parts[:i+1], "/")
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(sub)))
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return sub, nil
+		}
+	}
+	return "", nil
 }
 
 // DriverEntryYAML renders a driver as the list item to paste under drivers.

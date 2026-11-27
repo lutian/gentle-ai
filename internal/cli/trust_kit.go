@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/gentleman-programming/gentle-ai/v5/internal/trust"
@@ -15,9 +16,10 @@ import (
 const trustKitUsage = "usage: gentle-ai trust kit list [--cwd <project-root>] [--json] | gentle-ai trust kit show <stack> | gentle-ai trust kit save <stack> --cwd <project-root> --driver <name> --detect <file>... --file <glob>... [--requires <program>]... [--setup <command>]... [--force] | gentle-ai trust kit apply <stack> --cwd <project-root>"
 
 type trustKitReport struct {
-	Schema string          `json:"schema"`
-	Store  string          `json:"store"`
-	Kits   []trustKitEntry `json:"kits"`
+	Schema  string             `json:"schema"`
+	Store   string             `json:"store"`
+	Kits    []trustKitEntry    `json:"kits"`
+	Skipped []trust.KitProblem `json:"skipped"`
 }
 
 type trustKitEntry struct {
@@ -77,11 +79,12 @@ func runTrustKitList(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	kits, err := trust.ListKits()
+	kits, problems, err := trust.ListKits()
 	if err != nil {
 		return err
 	}
-	report := trustKitReport{Schema: "gentle-ai.trust-kits/v1", Store: store, Kits: []trustKitEntry{}}
+	report := trustKitReport{Schema: "gentle-ai.trust-kits/v1", Store: store, Kits: []trustKitEntry{}, Skipped: []trust.KitProblem{}}
+	report.Skipped = append(report.Skipped, problems...)
 	for _, kit := range kits {
 		entry := trustKitEntry{Stack: kit.Stack, Detect: kit.Detect, Requires: kit.Requires, Driver: kit.Driver.Name, Kind: kit.Driver.Kind}
 		if entry.Requires == nil {
@@ -97,6 +100,9 @@ func runTrustKitList(args []string, stdout io.Writer) error {
 		}
 		_, _ = fmt.Fprintln(stdout, string(encoded))
 		return nil
+	}
+	for _, problem := range report.Skipped {
+		_, _ = fmt.Fprintf(stdout, "warning: skipped kit %s: %s\n", problem.Stack, problem.Error)
 	}
 	if len(report.Kits) == 0 {
 		_, _ = fmt.Fprintf(stdout, "trust kit: no stack kits yet in %s; save one from a project whose driver works with 'gentle-ai trust kit save <stack> --cwd <project-root> ...'\n", store)
@@ -206,6 +212,14 @@ func runTrustKitApply(stack, cwd string, stdout io.Writer) error {
 	}
 	for _, rel := range applied.Kept {
 		_, _ = fmt.Fprintf(stdout, "kept %s (the project already has it)\n", rel)
+	}
+	skipped := make([]string, 0, len(applied.Skipped))
+	for rel := range applied.Skipped {
+		skipped = append(skipped, rel)
+	}
+	sort.Strings(skipped)
+	for _, rel := range skipped {
+		_, _ = fmt.Fprintf(stdout, "skipped %s (%s is a symlink in the project)\n", rel, applied.Skipped[rel])
 	}
 	for _, command := range applied.Kit.Setup {
 		_, _ = fmt.Fprintf(stdout, "setup: %s\n", command)

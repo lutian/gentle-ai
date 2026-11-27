@@ -70,6 +70,9 @@ func loadHTTPFlow(path string) (httpFlow, error) {
 		if !strings.HasPrefix(step.Path, "/") {
 			return httpFlow{}, fmt.Errorf("%s: step %s path must start with /", path, label)
 		}
+		if step.Expect.Status == 0 {
+			return httpFlow{}, fmt.Errorf("%s: step %s needs expect.status, such as expect: {status: 200}", path, label)
+		}
 		if step.Name == "" {
 			flow.Steps[i].Name = label
 		}
