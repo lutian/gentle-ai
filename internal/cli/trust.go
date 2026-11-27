@@ -46,7 +46,8 @@ COMMANDS
             on violations beyond the baseline, baseline growth, weakened
             guardrails, a stale feature map, or an existing E2E test edited or
             deleted without a new entry in .gentle-ai/test-changes.yaml,
-            relative to the base revision
+            relative to the base revision, or a recorded stub response its
+            OpenAPI contract does not allow
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell
@@ -336,6 +337,11 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 		return err
 	}
 	meta = append(meta, mapViolations...)
+	stubViolations, err := trust.CheckStubContracts(root, cfg)
+	if err != nil {
+		return fmt.Errorf("trust check: %w; fix the recordings folder and rerun 'gentle-ai trust check --cwd %s'", err, root)
+	}
+	meta = append(meta, stubViolations...)
 	result := trust.ApplyBaseline(violations, current)
 	return reportTrustCheck(root, opts, stdout, append(meta, result.Blocking...), result)
 }

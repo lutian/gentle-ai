@@ -163,6 +163,8 @@ func TestRunTrustEvidenceListsWhatEachDependencyRan(t *testing.T) {
 	root := evidenceProject(t)
 	content, _ := os.ReadFile(filepath.Join(root, ".gentle-ai", "trust.yaml"))
 	enableTrust(t, root, strings.Replace(string(content), "feature_map:", "environment:\n"+trustDeps+"feature_map:", 1))
+	writeProjectFile(t, root, "contracts/payments.yaml", "openapi: 3.0.3\npaths:\n  /pay/{id}:\n    get:\n      responses:\n        \"200\": {description: ok}\n")
+	writeProjectFile(t, root, "stubs/payments/mappings/pay.json", `{"request": {"method": "GET", "url": "/pay/1"}, "response": {"status": 200}}`)
 	commitAll(t, root, "add dependencies")
 	writeRun(t, root, time.Now().Add(time.Second),
 		trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true},
@@ -192,5 +194,22 @@ func TestRunTrustCIInitStartsAnEnvironmentOfOnlyDependencies(t *testing.T) {
 
 	if err != nil || !strings.Contains(content, "gentle-ai trust env up --cwd . --feature ci") || !strings.Contains(content, "gentle-ai trust env down --cwd . --feature ci") {
 		t.Fatalf("err = %v, workflow:\n%s", err, content)
+	}
+}
+
+func TestRunTrustCheckBlocksARecordingThatDriftsFromItsContract(t *testing.T) {
+	root := depsProject(t, false)
+	writeProjectFile(t, root, "contracts/payments.yaml", "openapi: 3.0.3\ninfo: {title: P, version: \"1\"}\npaths:\n  /pay/{id}:\n    get:\n      responses:\n        \"200\":\n          description: ok\n          content:\n            application/json:\n              schema: {type: object, required: [status], properties: {status: {type: string}}}\n")
+	writeProjectFile(t, root, "stubs/payments/mappings/pay.json", `{"request": {"method": "GET", "url": "/pay/1"}, "response": {"status": 200, "jsonBody": {"status": "paid"}}}`)
+	if out, err := runTrustCapture("check", "--cwd", root); err != nil {
+		t.Fatalf("matching recording: err = %v, output %s", err, out)
+	}
+
+	writeProjectFile(t, root, "stubs/payments/mappings/pay.json", `{"request": {"method": "GET", "url": "/pay/1"}, "response": {"status": 200, "jsonBody": {"state": "paid"}}}`)
+	out, err := runTrustCapture("check", "--cwd", root)
+
+	want := "stubs/payments/mappings/pay.json:1 stub-contract-drift: GET /pay/1 -> 200: the body does not match the contract schema for GET /pay/{id}: missing property 'status'"
+	if err == nil || !strings.Contains(out, want) {
+		t.Fatalf("err = %v, output %s, want %q", err, out, want)
 	}
 }
