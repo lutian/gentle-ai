@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gentleman-programming/gentle-ai/v5/internal/trust"
@@ -24,7 +25,9 @@ const (
 
 var (
 	trustCIRefPattern  = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._/-]*$`)
-	trustCIRepoPattern = regexp.MustCompile(`^https://[A-Za-z0-9._~:/@%+-]+$`)
+	trustCIRepoPattern = regexp.MustCompile(`^https://[A-Za-z0-9._~:/%+-]+$`)
+	// trustCIPathPattern keeps folder names that YAML and the shell read literally.
+	trustCIPathPattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 )
 
 func runTrustCI(args []string, stdout io.Writer) error {
@@ -48,7 +51,7 @@ func runTrustCI(args []string, stdout io.Writer) error {
 		}
 	}
 	if !trustCIRepoPattern.MatchString(repo) {
-		return fmt.Errorf("trust ci: --gentle-ai-repo must be an https git URL, got %q; rerun 'gentle-ai trust ci init --cwd %s --gentle-ai-repo https://github.com/<owner>/gentle-ai'", repo, args[3])
+		return fmt.Errorf("trust ci: --gentle-ai-repo must be an https git URL without credentials, got %q; rerun 'gentle-ai trust ci init --cwd %s --gentle-ai-repo https://github.com/<owner>/gentle-ai'", repo, args[3])
 	}
 	if !trustCIRefPattern.MatchString(ref) || strings.Contains(ref, "..") {
 		return fmt.Errorf("trust ci: --gentle-ai-ref must be a branch or tag name, got %q; rerun 'gentle-ai trust ci init --cwd %s --gentle-ai-ref <branch-or-tag>'", ref, args[3])
@@ -67,11 +70,29 @@ func runTrustCI(args []string, stdout io.Writer) error {
 	if len(cfg.Drivers) == 0 {
 		return fmt.Errorf("trust ci: %s has no drivers to run in CI; add them under drivers: and check them with 'gentle-ai trust run --cwd %s --feature <name>'", trust.ConfigRelPath, root)
 	}
+	for _, d := range cfg.Drivers {
+		if d.Kind == trust.DriverPlaywright && !trustCIPathPattern.MatchString(d.App) {
+			return fmt.Errorf("trust ci: playwright driver %s has app %q, which the workflow cannot hold safely; use a folder path of letters, digits, '.', '_', '-' and '/' in %s and rerun 'gentle-ai trust ci init --cwd %s'", d.Name, d.App, trust.ConfigRelPath, root)
+		}
+	}
 	target := filepath.Join(root, filepath.FromSlash(trustCIWorkflowPath))
-	if _, err := os.Lstat(target); err == nil && !force {
+	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("trust ci: %s is a symlink; remove it and rerun 'gentle-ai trust ci init --cwd %s'", trustCIWorkflowPath, root)
+	} else if err == nil && !force {
 		return fmt.Errorf("trust ci: %s already exists; review it, or rerun 'gentle-ai trust ci init --cwd %s --force' to replace it", trustCIWorkflowPath, root)
 	}
 	workflow, commandDrivers := trustCIWorkflow(cfg, repo, ref)
+	var described []string
+	for _, d := range cfg.Drivers {
+		if d.Kind != trust.DriverCommand {
+			continue
+		}
+		if trustCIPathPattern.MatchString(d.Run[0]) {
+			described = append(described, fmt.Sprintf("%s (%s)", d.Name, d.Run[0]))
+		} else {
+			described = append(described, d.Name)
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("trust ci: create %s: %w", filepath.Dir(target), err)
 	}
@@ -80,13 +101,15 @@ func runTrustCI(args []string, stdout io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(stdout, "trust ci: wrote %s (gentle-ai from %s at %s); commit it to run the drivers on every pull request\n", trustCIWorkflowPath, repo, ref)
 	if commandDrivers != "" {
-		_, _ = fmt.Fprintf(stdout, "warning: add the toolchain for command drivers to the workflow: %s\n", commandDrivers)
+		_, _ = fmt.Fprintf(stdout, "warning: add the toolchain for command drivers to the workflow: %s\n", strings.Join(described, ", "))
 	}
 	return nil
 }
 
 // trustCIWorkflow renders the GitHub Actions workflow for the configured
 // drivers and returns the command drivers whose toolchain it cannot know.
+// Only validated values reach it: driver names, app folders matching
+// trustCIPathPattern, and the checked repository and ref, which are quoted.
 func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
 	var apps []string
 	seenApp := map[string]bool{}
@@ -103,7 +126,7 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
 		case trust.DriverAndroid:
 			android = true
 		case trust.DriverCommand:
-			commands = append(commands, fmt.Sprintf("%s (%s)", d.Name, d.Run[0]))
+			commands = append(commands, d.Name)
 		}
 	}
 	sort.Strings(apps)
@@ -128,8 +151,8 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string) (string, string) {
 	w("    runs-on: ubuntu-latest")
 	w("    timeout-minutes: 60")
 	w("    env:")
-	w("      GENTLE_AI_REPO: %s", repo)
-	w("      GENTLE_AI_REF: %s", ref)
+	w("      GENTLE_AI_REPO: %s", strconv.Quote(repo))
+	w("      GENTLE_AI_REF: %s", strconv.Quote(ref))
 	w("    steps:")
 	w("      - name: Check out")
 	w("        uses: actions/checkout@v4")
