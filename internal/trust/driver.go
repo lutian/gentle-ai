@@ -200,6 +200,7 @@ func (commandDriver) Run(ctx context.Context, req RunRequest) DriverResult {
 	killProcessGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	runErr := cmd.Run()
+	reapProcessGroup(cmd)
 	result := DriverResult{Passed: runErr == nil, Artifacts: []string{logPath}}
 	if runErr != nil {
 		result.Detail = runErr.Error()

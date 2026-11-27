@@ -11,11 +11,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gentleman-programming/gentle-ai/v5/internal/trust"
@@ -281,8 +283,17 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 	artifacts := filepath.Join(stateDir, "runs", feature, time.Now().UTC().Format("20060102T150405.000000000Z"))
 	report := trustRunReport{Schema: "gentle-ai.trust-run/v1", Feature: feature, Passed: true, Artifacts: artifacts}
 	failed := 0
+	// Drivers run in their own process groups, so the terminal's Ctrl-C does
+	// not reach them; forward it by cancelling their context.
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	interrupted := false
 	for _, spec := range cfg.Drivers {
-		result := trust.RunDriver(context.Background(), trust.RunRequest{Root: root, ArtifactDir: artifacts, Env: env, Spec: spec})
+		if ctx.Err() != nil {
+			interrupted = true
+			break
+		}
+		result := trust.RunDriver(ctx, trust.RunRequest{Root: root, ArtifactDir: artifacts, Env: env, Spec: spec})
 		report.Results = append(report.Results, result)
 		if !result.Passed {
 			failed++
@@ -311,6 +322,9 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 		_, _ = fmt.Fprintf(stdout, "%s\n", compact)
 	} else {
 		_, _ = fmt.Fprintf(stdout, "artifacts: %s\n", artifacts)
+	}
+	if interrupted || ctx.Err() != nil {
+		return fmt.Errorf("trust run: interrupted after %d of %d drivers; drivers were stopped; rerun 'gentle-ai trust run --cwd %s --feature %s'", len(report.Results), len(cfg.Drivers), root, feature)
 	}
 	if failed > 0 {
 		return fmt.Errorf("trust run: %d of %d drivers failed; fix the feature and rerun 'gentle-ai trust run --cwd %s --feature %s'", failed, len(cfg.Drivers), root, feature)

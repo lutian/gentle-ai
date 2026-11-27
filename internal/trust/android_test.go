@@ -13,6 +13,7 @@ import (
 type fakeAndroid struct {
 	emulatorExits bool
 	blockMaestro  bool
+	blockPull     bool
 	cancelledAt   []string
 	devices       string
 	maestroErr    error
@@ -24,7 +25,7 @@ type fakeAndroid struct {
 func (f *fakeAndroid) Run(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
 	call := filepath.Base(name) + " " + strings.Join(args, " ")
 	f.calls = append(f.calls, call)
-	if f.blockMaestro && strings.HasPrefix(call, "maestro") {
+	if (f.blockMaestro && strings.HasPrefix(call, "maestro")) || (f.blockPull && strings.Contains(call, " pull ")) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -71,9 +72,9 @@ func (f *fakeAndroid) Start(_ context.Context, _ string, _ []string, name string
 
 func useFakeAndroid(t *testing.T, f *fakeAndroid) {
 	t.Helper()
-	previous, previousPoll := androidTools, androidBootPoll
+	previous, previousPoll, previousCleanup := androidTools, androidBootPoll, androidCleanupTimeout
 	androidTools, androidBootPoll = f, time.Millisecond
-	t.Cleanup(func() { androidTools, androidBootPoll = previous, previousPoll })
+	t.Cleanup(func() { androidTools, androidBootPoll, androidCleanupTimeout = previous, previousPoll, previousCleanup })
 }
 
 func androidProject(t *testing.T) string {
@@ -288,5 +289,26 @@ func TestAndroidDriverKeepsArtifactsAndShutsDownWhenItTimesOut(t *testing.T) {
 	}
 	if indexOf(fake.calls, "adb -s emulator-5554 emu kill") < 0 {
 		t.Fatalf("calls = %q, want the emulator shut down", fake.calls)
+	}
+}
+
+func TestAndroidDriverShutsTheEmulatorDownEvenWhenCleanupHangs(t *testing.T) {
+	root := androidProject(t)
+	fake := &fakeAndroid{blockMaestro: true, blockPull: true}
+	useFakeAndroid(t, fake)
+	androidCleanupTimeout = 100 * time.Millisecond
+	spec := androidSpec()
+	spec.AVD = "gentle-trust-35"
+	spec.Timeout = "100ms"
+
+	RunDriver(context.Background(), RunRequest{Root: root, ArtifactDir: filepath.Join(root, "out"), Spec: spec})
+
+	if indexOf(fake.calls, "adb -s emulator-5554 emu kill") < 0 {
+		t.Fatalf("calls = %q, want the emulator shut down", fake.calls)
+	}
+	for _, call := range fake.cancelledAt {
+		if strings.Contains(call, "emu kill") {
+			t.Fatalf("emu kill ran with a cancelled context after a hung pull: %q", fake.cancelledAt)
+		}
 	}
 }

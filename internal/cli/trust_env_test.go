@@ -271,7 +271,7 @@ func TestRunTrustEnvDownWorksWhenTheComposeFileIsGone(t *testing.T) {
 	if _, err := runTrustCapture("env", "down", "--cwd", root, "--feature", "items"); err != nil {
 		t.Fatal(err)
 	}
-	if composeHas((*calls)[1].args, "-f") || (*calls)[1].dir == root {
+	if composeHas((*calls)[1].args, "-f") || !strings.HasPrefix(filepath.Base((*calls)[1].dir), "gtrust-down-") {
 		t.Fatalf("down = %q in %s, want the project removed by name outside the project, so no other compose file is loaded", (*calls)[1].args, (*calls)[1].dir)
 	}
 }

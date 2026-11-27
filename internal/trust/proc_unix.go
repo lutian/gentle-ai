@@ -15,3 +15,11 @@ func killProcessGroup(cmd *exec.Cmd) {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+// reapProcessGroup kills whatever the command left running in its group
+// after it exited, so a passing driver leaves no background process behind.
+func reapProcessGroup(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}

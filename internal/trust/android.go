@@ -17,11 +17,13 @@ import (
 const DriverAndroid = "android"
 
 const (
-	defaultAndroidTask    = ":app:assembleDebug"
-	defaultAndroidAPK     = "app/build/outputs/apk/debug/*.apk"
-	androidBootTimeout    = 5 * time.Minute
-	androidCleanupTimeout = 2 * time.Minute
+	defaultAndroidTask = ":app:assembleDebug"
+	defaultAndroidAPK  = "app/build/outputs/apk/debug/*.apk"
+	androidBootTimeout = 5 * time.Minute
 )
+
+// androidCleanupTimeout bounds each cleanup stage after the flow.
+var androidCleanupTimeout = 2 * time.Minute
 
 type toolRunner interface {
 	Run(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error)
@@ -88,7 +90,7 @@ func androidTool(name string) string {
 
 type androidRun struct {
 	ctx           context.Context
-	detached      bool
+	parent        context.Context
 	cancelCleanup context.CancelFunc
 	req           RunRequest
 	log           bytes.Buffer
@@ -108,17 +110,15 @@ func (r *androidRun) run(dir string, env []string, name string, args ...string) 
 	return out, err
 }
 
-// detach moves the remaining steps to a context the driver timeout does not
-// cancel, so a timed out flow still keeps its recording and screenshot and
-// still shuts the emulator down.
+// detach starts a cleanup stage on a fresh context the driver timeout does
+// not cancel, so a timed out flow still keeps its recording and screenshot.
+// Each stage gets its own budget, so a hung pull cannot starve the emulator
+// shutdown that follows it.
 func (r *androidRun) detach() {
-	if r.detached {
-		return
+	if r.cancelCleanup != nil {
+		r.cancelCleanup()
 	}
-	r.detached = true
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), androidCleanupTimeout)
-	r.ctx = ctx
-	r.cancelCleanup = cancel
+	r.ctx, r.cancelCleanup = context.WithTimeout(context.WithoutCancel(r.parent), androidCleanupTimeout)
 }
 
 func (r *androidRun) adbArgs(args ...string) []string {
@@ -128,7 +128,7 @@ func (r *androidRun) adbArgs(args ...string) []string {
 type androidDriver struct{}
 
 func (androidDriver) Run(ctx context.Context, req RunRequest) DriverResult {
-	r := &androidRun{ctx: ctx, req: req, adb: androidTool("adb")}
+	r := &androidRun{ctx: ctx, parent: ctx, req: req, adb: androidTool("adb")}
 	result := r.drive()
 	if r.cancelCleanup != nil {
 		r.cancelCleanup()
