@@ -203,7 +203,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 		return trustEvidence{}, fmt.Errorf("trust evidence: %d mandatory %s missing; complete them and rerun 'gentle-ai trust evidence --cwd %s --feature %s --spec %s'", len(missing), parts, root, opts.feature, opts.spec)
 	}
 
-	markdown := renderTrustEvidence(opts.feature, head, specRel, proofs, run, runDir, strings.TrimSpace(opts.risk))
+	markdown := renderTrustEvidence(opts.feature, head, specRel, proofs, run, runDir, trustDependencyLines(cfg.Environment), strings.TrimSpace(opts.risk))
 	state, err := trustStateDir(root)
 	if err != nil {
 		return trustEvidence{}, err
@@ -278,7 +278,7 @@ func trustRecordings(r trust.DriverResult) []string {
 	return files
 }
 
-func renderTrustEvidence(feature, commit, specRel string, proofs []trust.SpecProof, run trustRunReport, runDir, risk string) string {
+func renderTrustEvidence(feature, commit, specRel string, proofs []trust.SpecProof, run trustRunReport, runDir string, dependencies []string, risk string) string {
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	w("# Evidence: %s", feature)
@@ -332,6 +332,14 @@ func renderTrustEvidence(feature, commit, specRel string, proofs []trust.SpecPro
 		w("No driver of this change has screens to record.")
 	}
 	w("")
+	if len(dependencies) > 0 {
+		w("## Dependencies")
+		w("")
+		for _, line := range dependencies {
+			w("%s", line)
+		}
+		w("")
+	}
 	w("## Guardrails")
 	w("")
 	w("trust check: 0 guardrail violations")

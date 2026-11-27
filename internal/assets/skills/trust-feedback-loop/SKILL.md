@@ -32,7 +32,7 @@ Run the app and use it the way a person would. Open it, navigate, click, fill fo
    - If a kit fits, run `gentle-ai trust kit apply <stack> --cwd <project-root>`, run the `setup:` commands it prints (they install things, so ask first), and add the driver entry it prints under `drivers:`, with its paths adapted to the project.
    - If none fits, scaffold the smallest test base for the stack (next section).
 3. **Write the flow for the spec.** Name the test after the behavior, and assert the exact values the `S#` states.
-4. **Bring the environment up.** If the app runs with Docker Compose and `trust.yaml` has no `environment`, add one: `environment: {compose: <compose file>, ports: [<VAR>...]}`. The compose file must publish each host port from its variable, as in `"${TRUST_API_PORT:-8000}:8000"`. Each variable gets a free port, and drivers see it too (`${TRUST_API_PORT}` in an `http` flow). Then run `gentle-ai trust env up --cwd <project-root> --feature <name>`.
+4. **Bring the environment up.** If the app runs with Docker Compose and `trust.yaml` has no `environment`, add one: `environment: {compose: <compose file>, ports: [<VAR>...]}`. The compose file must publish each host port from its variable, as in `"${TRUST_API_PORT:-8000}:8000"`. Each variable gets a free port, and drivers see it too (`${TRUST_API_PORT}` in an `http` flow). If the app needs other services, declare them under `environment.dependencies`. Run data stores (Postgres, Redis, queues) real, from a pinned `image` with seed data in `mounts`. Stub HTTP services owned elsewhere from their `openapi` contract, or from `recordings` when there is none. Anything the change touches runs real. Then run `gentle-ai trust env up --cwd <project-root> --feature <name>`.
 5. **Run it:** `gentle-ai trust run --cwd <project-root> --feature <name>`. Read the failing driver's log and evidence under the printed artifacts folder before changing anything.
 6. **Iterate.** Fix the product code, never the expectation, and rerun until every driver passes. When the app runs in the environment, rebuild it after each fix with `trust env down` then `trust env up`. That also drops state the app keeps in memory between runs. If the spec itself is wrong, stop and ask the user.
 7. **Save the base** the first time a stack works in a project that had no kit: `gentle-ai trust kit save <stack> --cwd <project-root> --driver <name> --detect <marker>... --file <glob>... [--requires <tool>]... [--setup <command>]...`. Include what makes the base reusable in another project: runner configs, helpers, and one test to copy from. Never include product code or secrets.
@@ -84,6 +84,22 @@ steps:
     expect:
       status: 200
       json: {id: 1, name: a}       # a subset: extra fields are fine
+```
+
+A dependency entry, next to `compose` and `ports` under `environment`:
+
+```yaml
+  dependencies:
+    - name: postgres              # also its host name inside compose
+      port: TRUST_PG_PORT         # the app reads the host port from it
+      image: postgres:16.4        # pinned; latest is refused
+      container_port: 5432
+      env: {POSTGRES_PASSWORD: trust}
+      mounts: [{from: db/seed, to: /docker-entrypoint-initdb.d}]
+      healthcheck: [pg_isready, -U, postgres]
+    - name: bff
+      port: TRUST_BFF_PORT
+      openapi: contracts/bff.yaml # served from its examples
 ```
 
 `trust check` validates `trust.yaml` but not the flow files. A mistake in a flow shows up at `trust run`.

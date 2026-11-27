@@ -223,7 +223,7 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string, commands []string) stri
 	w("          else")
 	w("            gentle-ai trust check --cwd .")
 	w("          fi")
-	if cfg.Environment.Compose != "" {
+	if cfg.Environment.Defined() {
 		w("      - name: Start the environment")
 		w("        run: gentle-ai trust env up --cwd . --feature %s", trustCIFeature)
 	}
@@ -254,7 +254,7 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string, commands []string) stri
 	w("          path: trust-evidence")
 	w("          if-no-files-found: warn")
 	w("          retention-days: 30")
-	if cfg.Environment.Compose != "" {
+	if cfg.Environment.Defined() {
 		w("      - name: Stop the environment")
 		w("        if: always()")
 		w("        run: gentle-ai trust env down --cwd . --feature %s", trustCIFeature)

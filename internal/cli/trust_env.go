@@ -35,11 +35,32 @@ var trustCompose = func(ctx context.Context, dir string, env []string, args ...s
 var projectSlugPattern = regexp.MustCompile(`[^a-z0-9]+`)
 
 type trustEnvState struct {
-	Schema  string            `json:"schema"`
-	Feature string            `json:"feature"`
-	Project string            `json:"project"`
-	Compose string            `json:"compose"`
-	Ports   map[string]string `json:"ports"`
+	Schema  string `json:"schema"`
+	Feature string `json:"feature"`
+	Project string `json:"project"`
+	Compose string `json:"compose"`
+	// Files are every compose file of the project: the app's, then the
+	// generated dependencies file. Older states only have Compose.
+	Files []string          `json:"files,omitempty"`
+	Ports map[string]string `json:"ports"`
+}
+
+func (s trustEnvState) composeFiles() []string {
+	if len(s.Files) > 0 {
+		return s.Files
+	}
+	if s.Compose != "" {
+		return []string{s.Compose}
+	}
+	return nil
+}
+
+func composeFileArgs(files []string) []string {
+	var args []string
+	for _, f := range files {
+		args = append(args, "-f", f)
+	}
+	return args
 }
 
 func runTrustEnv(args []string, stdout io.Writer) error {
@@ -133,8 +154,16 @@ func freePorts(names []string) (map[string]string, error) {
 // so named volumes are removed too. Without the file it removes the project by
 // name from an empty directory, so no other compose file is loaded instead.
 func composeDown(root string, state trustEnvState) ([]byte, error) {
-	if info, err := os.Stat(state.Compose); err == nil && info.Mode().IsRegular() {
-		return trustCompose(context.Background(), root, trustEnvVars(state), "compose", "-p", state.Project, "-f", state.Compose, "down", "-v", "--remove-orphans")
+	files := state.composeFiles()
+	usable := len(files) > 0
+	for _, f := range files {
+		if info, err := os.Stat(f); err != nil || !info.Mode().IsRegular() {
+			usable = false
+		}
+	}
+	if usable {
+		args := append(append([]string{"compose", "-p", state.Project}, composeFileArgs(files)...), "down", "-v", "--remove-orphans")
+		return trustCompose(context.Background(), root, trustEnvVars(state), args...)
 	}
 	empty, err := os.MkdirTemp("", "gtrust-down-")
 	if err != nil {
@@ -166,8 +195,8 @@ func trustEnvUp(root, feature string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if !found || !cfg.Enabled || cfg.Environment.Compose == "" {
-		return fmt.Errorf("trust env: no environment.compose in %s; add it and rerun 'gentle-ai trust env up --cwd %s --feature %s'", trust.ConfigRelPath, root, feature)
+	if !found || !cfg.Enabled || !cfg.Environment.Defined() {
+		return fmt.Errorf("trust env: no environment.compose or environment.dependencies in %s; add them and rerun 'gentle-ai trust env up --cwd %s --feature %s'", trust.ConfigRelPath, root, feature)
 	}
 	if _, up, err := readTrustEnvState(root, feature); err != nil || up {
 		if err != nil {
@@ -179,14 +208,25 @@ func trustEnvUp(root, feature string, stdout io.Writer) error {
 		Schema:  "gentle-ai.trust-env/v1",
 		Feature: feature,
 		Project: trustEnvProject(root, feature),
-		Compose: filepath.Join(root, filepath.FromSlash(cfg.Environment.Compose)),
 	}
-	ports, err := freePorts(cfg.Environment.Ports)
+	if cfg.Environment.Compose != "" {
+		state.Compose = filepath.Join(root, filepath.FromSlash(cfg.Environment.Compose))
+		state.Files = append(state.Files, state.Compose)
+	}
+	deps, err := writeTrustDepsCompose(root, feature, cfg.Environment)
+	if err != nil {
+		return err
+	}
+	if deps != "" {
+		state.Files = append(state.Files, deps)
+	}
+	ports, err := freePorts(cfg.Environment.PortVars())
 	if err != nil {
 		return fmt.Errorf("trust env: %w; rerun 'gentle-ai trust env up --cwd %s --feature %s'", err, root, feature)
 	}
 	state.Ports = ports
-	if out, err := trustCompose(context.Background(), root, trustEnvVars(state), "compose", "-p", state.Project, "-f", state.Compose, "up", "-d", "--wait", "--build"); err != nil {
+	upArgs := append(append([]string{"compose", "-p", state.Project}, composeFileArgs(state.Files)...), "up", "-d", "--wait", "--build")
+	if out, err := trustCompose(context.Background(), root, trustEnvVars(state), upArgs...); err != nil {
 		_, _ = composeDown(root, state)
 		return fmt.Errorf("trust env: docker compose up failed: %w\n%s\nthe partial environment was removed; fix it and rerun 'gentle-ai trust env up --cwd %s --feature %s'", err, strings.TrimSpace(string(out)), root, feature)
 	}
@@ -266,7 +306,7 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 		return fmt.Errorf("trust run: no drivers in %s; add drivers and rerun 'gentle-ai trust run --cwd %s --feature %s'", trust.ConfigRelPath, root, feature)
 	}
 	state := trustEnvState{Feature: feature, Ports: map[string]string{}}
-	if cfg.Environment.Compose != "" {
+	if cfg.Environment.Defined() {
 		current, up, err := readTrustEnvState(root, feature)
 		if err != nil {
 			return err

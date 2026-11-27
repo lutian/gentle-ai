@@ -26,7 +26,12 @@ var (
 type Environment struct {
 	Compose string   `yaml:"compose,omitempty"`
 	Ports   []string `yaml:"ports,omitempty"`
+	// Dependencies run next to the application in the same compose project.
+	Dependencies []Dependency `yaml:"dependencies,omitempty"`
 }
+
+// Defined reports whether the project has an environment to start.
+func (e Environment) Defined() bool { return e.Compose != "" || len(e.Dependencies) > 0 }
 
 // DriverSpec configures one verification driver.
 type DriverSpec struct {
@@ -65,7 +70,7 @@ func (e Environment) Validate() error {
 		if len(e.Ports) > 0 {
 			return fmt.Errorf("environment.ports needs environment.compose")
 		}
-		return nil
+		return validateDependencies(e.Dependencies, nil)
 	}
 	if !isProjectRelative(e.Compose) {
 		return fmt.Errorf("environment.compose: %q must be a project-relative file", e.Compose)
@@ -80,7 +85,7 @@ func (e Environment) Validate() error {
 		}
 		seen[port] = true
 	}
-	return nil
+	return validateDependencies(e.Dependencies, e.Ports)
 }
 
 func validateDrivers(drivers []DriverSpec) error {

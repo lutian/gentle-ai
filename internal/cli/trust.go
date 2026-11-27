@@ -55,8 +55,10 @@ COMMANDS
             the checked-out branch against the newest commit the remote
             already has; refuses while tracked files have uncommitted changes
   env       Start or remove the feature's isolated Docker Compose project
-            (environment.compose; each environment.ports variable gets a
-            free host port; state lives under the git directory)
+            (environment.compose plus environment.dependencies: pinned real
+            services such as databases, or HTTP stubs from an OpenAPI
+            contract or recordings; each port variable gets a free host
+            port; state lives under the git directory)
   run       Run every configured driver against the feature environment and
             store logs and report.json under the git directory
   kit       Reuse a test base across projects: save copies a working driver
