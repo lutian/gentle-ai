@@ -67,7 +67,7 @@ func writeRun(t *testing.T, root string, at time.Time, results ...trust.DriverRe
 			results[i].Artifacts[j] = full
 		}
 	}
-	encoded, _ := json.Marshal(trustRunReport{Schema: "gentle-ai.trust-run/v1", Feature: "ci", Passed: passed, Artifacts: dir, Results: results})
+	encoded, _ := json.Marshal(trustRunReport{Schema: "gentle-ai.trust-run/v1", Feature: "ci", Commit: gitRun(t, root, "rev-parse", "HEAD"), Passed: passed, Artifacts: dir, Results: results})
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -173,8 +173,12 @@ func TestRunTrustEvidenceNeedsAPassingRunOfTheCurrentCommit(t *testing.T) {
 		t.Fatalf("no run: err = %v, output %s", err, out)
 	}
 
-	writeRun(t, root, time.Now().Add(-time.Hour), trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true})
-	if out, err := runEvidence(t, root, "--risk", "Risk: none"); err == nil || !strings.Contains(out, "missing: a trust run newer than the last commit") {
+	tested := gitRun(t, root, "rev-parse", "--short=12", "HEAD")
+	passingRun(t, root)
+	writeProjectFile(t, root, "app/items.yaml", "base_url: http://later\nsteps: []\n")
+	commitAll(t, root, "change after the run")
+	head := gitRun(t, root, "rev-parse", "--short=12", "HEAD")
+	if out, err := runEvidence(t, root, "--risk", "Risk: none"); err == nil || !strings.Contains(out, "missing: a trust run of the current commit; the latest run tested "+tested+", not HEAD "+head) {
 		t.Fatalf("stale run: err = %v, output %s", err, out)
 	}
 
@@ -223,5 +227,62 @@ func TestRunTrustEvidenceRefusesASpecFileWithoutSpecs(t *testing.T) {
 	}
 	if _, err := runTrustCapture("evidence", "--cwd", root, "--feature", "ci"); err == nil || !strings.Contains(err.Error(), "usage: gentle-ai trust evidence") {
 		t.Fatalf("no --spec: err = %v", err)
+	}
+}
+
+func TestRunTrustEvidenceRejectsARunOfUncommittedChanges(t *testing.T) {
+	root := evidenceProject(t)
+	dir := passingRun(t, root)
+	report := filepath.Join(dir, "report.json")
+	content, _ := os.ReadFile(report)
+	if err := os.WriteFile(report, []byte(strings.Replace(string(content), `"passed":true`, `"dirty":true,"passed":true`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runEvidence(t, root, "--risk", "Risk: none")
+
+	if err == nil || !strings.Contains(out, "missing: a trust run of the current commit; the latest run tested uncommitted changes") {
+		t.Fatalf("err = %v, output %s", err, out)
+	}
+}
+
+func TestRunTrustEvidenceRefusesUntrackedFiles(t *testing.T) {
+	root := evidenceProject(t)
+	passingRun(t, root)
+	writeProjectFile(t, root, "app/new.yaml", "new\n")
+
+	_, err := runEvidence(t, root, "--risk", "Risk: none")
+
+	if err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunTrustEvidenceRefusesAnUnusableBaseRef(t *testing.T) {
+	root := evidenceProject(t)
+	passingRun(t, root)
+
+	out, err := runEvidence(t, root, "--risk", "Risk: none", "--base-ref", "no-such-ref")
+
+	if err == nil || strings.Contains(out, "evidence: complete") {
+		t.Fatalf("err = %v, output %s", err, out)
+	}
+}
+
+func TestRunTrustEvidenceAcceptsARealTrustRun(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\nfeature_map: .gentle-ai/feature-map.yaml\ndrivers:\n  - name: unit\n    kind: command\n    run: [sh, -c, \"test -f app/main.sh\"]\n")
+	writeProjectFile(t, root, ".gentle-ai/feature-map.yaml", "version: 1\nroots: [app]\nfeatures:\n  - name: main\n    summary: Main\n    where: app/main.sh\n    usage: sh app/main.sh\n    paths: [app/**]\n    specs: [odd/tasks/f.md#S1]\n    drivers: [unit]\n")
+	writeProjectFile(t, root, "app/main.sh", "echo hi\n")
+	writeProjectFile(t, root, "odd/tasks/f.md", "# F\n\n## Specs\n- S1 — app/main.sh exists.\n")
+	commitAll(t, root, "init")
+	if out, err := runTrustCapture("run", "--cwd", root, "--feature", "f"); err != nil {
+		t.Fatalf("trust run: err = %v, output %s", err, out)
+	}
+
+	out, err := runTrustCapture("evidence", "--cwd", root, "--feature", "f", "--spec", "odd/tasks/f.md", "--risk", "Risk: none")
+
+	if err != nil || !strings.Contains(evidenceFile(t, out), "- [x] S1 — proven by unit (command)") {
+		t.Fatalf("err = %v, output %s", err, out)
 	}
 }

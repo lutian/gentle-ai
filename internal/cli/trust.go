@@ -34,6 +34,7 @@ USAGE
                           [--risk <summary>] [--base-ref <ref>]
   gentle-ai trust pr --cwd <project-root> --feature <name> --spec <spec-file>
                     --risk <summary> [--base <branch>] [--title <title>]
+                    [--base-ref <ref>]
   gentle-ai trust ci init --cwd <project-root> [--gentle-ai-repo <https-url>]
                          [--gentle-ai-ref <branch-or-tag>] [--force]
 

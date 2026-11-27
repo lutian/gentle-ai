@@ -245,8 +245,12 @@ func trustEnvDown(root, feature string, stdout io.Writer) error {
 }
 
 type trustRunReport struct {
-	Schema      string               `json:"schema"`
-	Feature     string               `json:"feature"`
+	Schema  string `json:"schema"`
+	Feature string `json:"feature"`
+	// Commit and Dirty say what code the run tested: HEAD, plus whether the
+	// working tree had uncommitted or untracked changes.
+	Commit      string               `json:"commit,omitempty"`
+	Dirty       bool                 `json:"dirty,omitempty"`
 	Passed      bool                 `json:"passed"`
 	Interrupted bool                 `json:"interrupted,omitempty"`
 	Artifacts   string               `json:"artifacts"`
@@ -281,8 +285,15 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 	if err != nil {
 		return err
 	}
-	artifacts := filepath.Join(stateDir, "runs", feature, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	artifacts := filepath.Join(stateDir, "runs", feature, time.Now().UTC().Format(trustRunTimeLayout))
 	report := trustRunReport{Schema: "gentle-ai.trust-run/v1", Feature: feature, Passed: true, Artifacts: artifacts}
+	// Record what the drivers test, so evidence can tie this run to a commit.
+	if head, err := gitOutput(root, "rev-parse", "HEAD"); err == nil {
+		report.Commit = strings.TrimSpace(head)
+	}
+	if status, err := gitOutput(root, "status", "--porcelain"); err != nil || strings.TrimSpace(status) != "" {
+		report.Dirty = true
+	}
 	failed := 0
 	// Drivers run in their own process groups, so the terminal's Ctrl-C does
 	// not reach them; forward it by cancelling their context.

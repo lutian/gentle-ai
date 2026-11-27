@@ -144,3 +144,35 @@ func TestRunTrustPRRefusesTheBaseBranchAndReportsGHFailures(t *testing.T) {
 		t.Fatalf("gh failure: err = %v", err)
 	}
 }
+
+func TestRunTrustPRRefusesABranchBehindItsUpstream(t *testing.T) {
+	root := prProject(t)
+	other := filepath.Join(t.TempDir(), "other")
+	gitRun(t, root, "clone", "-q", "--branch", "feat", gitRun(t, root, "remote", "get-url", "origin"), other)
+	writeProjectFile(t, other, "app/items.yaml", "base_url: http://other\nsteps: []\n")
+	commitAll(t, other, "pushed from another clone")
+	gitRun(t, other, "push", "-q", "origin", "feat")
+	gitRun(t, root, "fetch", "-q", "origin")
+	passingRun(t, root)
+	gh := useFakeGH(t)
+
+	_, err := runPR(t, root)
+
+	if err == nil || !strings.Contains(err.Error(), "origin/feat has commits that feat does not") || !strings.Contains(err.Error(), "git pull --rebase") || len(gh.calls) != 0 {
+		t.Fatalf("err = %v, gh calls %q", err, gh.calls)
+	}
+}
+
+func TestRunTrustPRNamesTheRemoteBranchAsTheHead(t *testing.T) {
+	root := prProject(t)
+	gitRun(t, root, "push", "-q", "-u", "origin", "feat:feature/items")
+	passingRun(t, root)
+	gh := useFakeGH(t)
+
+	if out, err := runPR(t, root); err != nil {
+		t.Fatalf("err = %v, output %s", err, out)
+	}
+	if call := strings.Join(gh.calls[0], " "); !strings.Contains(call, "--head feature/items ") {
+		t.Fatalf("gh call = %q, want the pushed branch name as --head", call)
+	}
+}

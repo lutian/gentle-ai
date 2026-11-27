@@ -55,12 +55,24 @@ func runTrustPR(args []string, stdout io.Writer) error {
 	if err != nil || strings.TrimSpace(upstream) == "" {
 		return fmt.Errorf("trust pr: %s is not pushed; push it with 'git push -u origin %s' and rerun 'gentle-ai trust pr --cwd %s ...'", branch, branch, root)
 	}
-	ahead, err := gitOutput(root, "rev-list", "--count", "@{u}..HEAD")
+	upstream = strings.TrimSpace(upstream)
+	counts, err := gitOutput(root, "rev-list", "--left-right", "--count", "HEAD...@{u}")
+	ahead, behind, _ := strings.Cut(strings.TrimSpace(counts), "\t")
 	if err != nil {
-		return fmt.Errorf("trust pr: compare %s with %s: %w; rerun 'gentle-ai trust pr --cwd %s ...'", branch, strings.TrimSpace(upstream), err, root)
+		return fmt.Errorf("trust pr: compare %s with %s: %w; rerun 'gentle-ai trust pr --cwd %s ...'", branch, upstream, err, root)
 	}
-	if strings.TrimSpace(ahead) != "0" {
-		return fmt.Errorf("trust pr: %s has commits that are not pushed to %s; push them with 'git push' and rerun 'gentle-ai trust pr --cwd %s ...'", branch, strings.TrimSpace(upstream), root)
+	if behind != "0" {
+		return fmt.Errorf("trust pr: %s has commits that %s does not; update with 'git pull --rebase', rerun 'gentle-ai trust run' and 'gentle-ai trust pr --cwd %s ...'", upstream, branch, root)
+	}
+	if ahead != "0" {
+		return fmt.Errorf("trust pr: %s has commits that are not pushed to %s; push them with 'git push' and rerun 'gentle-ai trust pr --cwd %s ...'", branch, upstream, root)
+	}
+	// The PR head is the branch as pushed, which may differ from the local name.
+	head := branch
+	if merge, err := gitOutput(root, "config", "--get", "branch."+branch+".merge"); err == nil {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(merge), "refs/heads/"); ok && name != "" {
+			head = name
+		}
 	}
 	evidence, err := buildTrustEvidence(opts, stdout)
 	if err != nil {
@@ -74,9 +86,9 @@ func runTrustPR(args []string, stdout io.Writer) error {
 		title = strings.TrimSpace(subject)
 	}
 	body := filepath.Join(evidence.Dir, "EVIDENCE.md")
-	out, err := trustPRCommand(root, "gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body-file", body)
+	out, err := trustPRCommand(root, "gh", "pr", "create", "--base", base, "--head", head, "--title", title, "--body-file", body)
 	if err != nil {
-		return fmt.Errorf("trust pr: gh pr create failed: %v: %s; check 'gh auth login' and rerun 'gentle-ai trust pr --cwd %s ...'", err, strings.TrimSpace(string(out)), root)
+		return fmt.Errorf("trust pr: gh pr create failed: %v: %s; fix what gh reports (for a login problem run 'gh auth login') and rerun 'gentle-ai trust pr --cwd %s ...'", err, strings.TrimSpace(string(out)), root)
 	}
 	_, _ = fmt.Fprintf(stdout, "%s\ntrust pr: opened with the evidence in %s; merging stays with you\n", strings.TrimSpace(string(out)), body)
 	return nil

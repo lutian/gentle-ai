@@ -93,18 +93,22 @@ func runTrustCI(args []string, stdout io.Writer) error {
 	if _, err := os.Lstat(target); err == nil && !force {
 		return fmt.Errorf("trust ci: %s already exists; review it, or rerun 'gentle-ai trust ci init --cwd %s --force' to replace it", trustCIWorkflowPath, root)
 	}
-	workflow := trustCIWorkflow(cfg, repo, ref)
-	var described []string
+	// Command drivers bring their own toolchain: the workflow names them by
+	// their validated names, and the output also shows each program when it
+	// is plain enough to print.
+	var commands, described []string
 	for _, d := range cfg.Drivers {
 		if d.Kind != trust.DriverCommand {
 			continue
 		}
+		commands = append(commands, d.Name)
 		if trustCIPathPattern.MatchString(d.Run[0]) {
 			described = append(described, fmt.Sprintf("%s (%s)", d.Name, d.Run[0]))
 		} else {
 			described = append(described, d.Name)
 		}
 	}
+	workflow := trustCIWorkflow(cfg, repo, ref, commands)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("trust ci: create %s: %w", filepath.Dir(target), err)
 	}
@@ -122,11 +126,10 @@ func runTrustCI(args []string, stdout io.Writer) error {
 // drivers.
 // Only validated values reach it: driver names, app folders matching
 // trustCIPathPattern, and the checked repository and ref, which are quoted.
-func trustCIWorkflow(cfg trust.Config, repo, ref string) string {
+func trustCIWorkflow(cfg trust.Config, repo, ref string, commands []string) string {
 	var apps []string
 	seenApp := map[string]bool{}
 	var android bool
-	var commands []string
 	var budget time.Duration
 	for _, d := range cfg.Drivers {
 		budget += d.RunTimeout()
@@ -139,8 +142,6 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string) string {
 			}
 		case trust.DriverAndroid:
 			android = true
-		case trust.DriverCommand:
-			commands = append(commands, d.Name)
 		}
 	}
 	sort.Strings(apps)

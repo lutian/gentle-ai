@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -23,7 +22,6 @@ const (
 
 type trustEvidenceOptions struct {
 	cwd, feature, spec, risk, baseRef string
-	riskSet                           bool
 }
 
 func parseTrustEvidenceOptions(args []string) (trustEvidenceOptions, bool) {
@@ -41,7 +39,7 @@ func parseTrustEvidenceOptions(args []string) (trustEvidenceOptions, bool) {
 		case "--spec":
 			opts.spec = value
 		case "--risk":
-			opts.risk, opts.riskSet = value, true
+			opts.risk = value
 		case "--base-ref":
 			opts.baseRef = value
 		default:
@@ -55,10 +53,10 @@ func parseTrustEvidenceOptions(args []string) (trustEvidenceOptions, bool) {
 	return opts, true
 }
 
-// trustEvidence is a complete evidence package, ready to be the PR body.
+// trustEvidence is a complete evidence package; Dir holds EVIDENCE.md,
+// the PR body.
 type trustEvidence struct {
-	Dir      string
-	Markdown string
+	Dir string
 }
 
 func runTrustEvidence(args []string, stdout io.Writer) error {
@@ -83,7 +81,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	}
 	rerun := fmt.Sprintf("'gentle-ai trust evidence --cwd %s --feature %s --spec %s'", root, opts.feature, opts.spec)
 	runCommand := fmt.Sprintf("'gentle-ai trust run --cwd %s --feature %s'", root, opts.feature)
-	if dirty, err := gitOutput(root, "status", "--porcelain", "--untracked-files=no"); err != nil {
+	if dirty, err := gitOutput(root, "status", "--porcelain"); err != nil {
 		return trustEvidence{}, fmt.Errorf("trust evidence: read git status: %w; rerun %s", err, rerun)
 	} else if strings.TrimSpace(dirty) != "" {
 		return trustEvidence{}, fmt.Errorf("trust evidence: %s has uncommitted changes, so the evidence would not match a commit; commit them, then rerun 'gentle-ai trust run --cwd %s --feature %s' and 'gentle-ai trust evidence --cwd %s --feature %s --spec %s'", root, root, opts.feature, root, opts.feature, opts.spec)
@@ -113,6 +111,11 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 		return trustEvidence{}, fmt.Errorf("trust evidence: %w; fix it and rerun %s", err, rerun)
 	}
 
+	headOut, err := gitOutput(root, "rev-parse", "HEAD")
+	if err != nil {
+		return trustEvidence{}, fmt.Errorf("trust evidence: resolve HEAD: %w; commit the change and rerun 'gentle-ai trust evidence --cwd %s --feature %s --spec %s'", err, root, opts.feature, opts.spec)
+	}
+	head := strings.TrimSpace(headOut)
 	var missing []string
 	run, runDir, err := latestTrustRun(root, opts.feature)
 	if err != nil {
@@ -122,8 +125,12 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	switch {
 	case runDir == "":
 		missing = append(missing, fmt.Sprintf("a trust run of feature %s; run %s", opts.feature, runCommand))
-	case !trustRunCoversHEAD(root, runDir):
-		missing = append(missing, fmt.Sprintf("a trust run newer than the last commit; the latest run %s is older than HEAD; rerun %s", filepath.Base(runDir), runCommand))
+	case run.Commit == "":
+		missing = append(missing, fmt.Sprintf("a trust run of the current commit; the latest run %s records no commit; rerun %s", filepath.Base(runDir), runCommand))
+	case run.Dirty:
+		missing = append(missing, fmt.Sprintf("a trust run of the current commit; the latest run tested uncommitted changes; commit them and rerun %s", runCommand))
+	case run.Commit != head:
+		missing = append(missing, fmt.Sprintf("a trust run of the current commit; the latest run tested %s, not HEAD %s; rerun %s", shortCommit(run.Commit), shortCommit(head), runCommand))
 	default:
 		results = run.Results
 		if !run.Passed {
@@ -165,16 +172,21 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 		}
 		return trustEvidence{}, fmt.Errorf("trust evidence: read the trust check report: %w; rerun %s", err, rerun)
 	}
+	// A failing check with no violations failed for another reason, such as
+	// an unusable --base-ref; it is not a clean report.
+	if checkErr != nil && len(report.Violations) == 0 {
+		return trustEvidence{}, checkErr
+	}
 	if n := len(report.Violations); n > 0 {
-		var found []string
+		var listed []string
 		for _, v := range report.Violations {
-			found = append(found, v.Path+" "+v.Rule)
+			listed = append(listed, v.Path+" "+v.Rule)
 		}
 		noun := "violations"
 		if n == 1 {
 			noun = "violation"
 		}
-		missing = append(missing, fmt.Sprintf("a clean guardrail report; trust check reports %d guardrail %s: %s; fix them and rerun 'gentle-ai trust check --cwd %s'", n, noun, strings.Join(found, ", "), root))
+		missing = append(missing, fmt.Sprintf("a clean guardrail report; trust check reports %d guardrail %s: %s; fix them and rerun 'gentle-ai trust check --cwd %s'", n, noun, strings.Join(listed, ", "), root))
 	}
 	if strings.TrimSpace(opts.risk) == "" {
 		missing = append(missing, "the risk summary; pass --risk with 'Risk: none' or the high-risk items this change touches")
@@ -191,11 +203,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 		return trustEvidence{}, fmt.Errorf("trust evidence: %d mandatory %s missing; complete them and rerun 'gentle-ai trust evidence --cwd %s --feature %s --spec %s'", len(missing), parts, root, opts.feature, opts.spec)
 	}
 
-	commit, err := gitOutput(root, "rev-parse", "HEAD")
-	if err != nil {
-		return trustEvidence{}, fmt.Errorf("trust evidence: resolve HEAD: %w; rerun %s", err, rerun)
-	}
-	markdown := renderTrustEvidence(opts.feature, strings.TrimSpace(commit), specRel, proofs, run, runDir, strings.TrimSpace(opts.risk))
+	markdown := renderTrustEvidence(opts.feature, head, specRel, proofs, run, runDir, strings.TrimSpace(opts.risk))
 	state, err := trustStateDir(root)
 	if err != nil {
 		return trustEvidence{}, err
@@ -210,7 +218,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	if err := os.WriteFile(filepath.Join(dir, "EVIDENCE.md"), []byte(markdown), 0o644); err != nil {
 		return trustEvidence{}, fmt.Errorf("trust evidence: write EVIDENCE.md: %w; rerun %s", err, rerun)
 	}
-	return trustEvidence{Dir: dir, Markdown: markdown}, nil
+	return trustEvidence{Dir: dir}, nil
 }
 
 // latestTrustRun returns the newest run report of feature, or an empty dir
@@ -253,22 +261,11 @@ func latestTrustRun(root, feature string) (trustRunReport, string, error) {
 	return trustRunReport{}, "", nil
 }
 
-// trustRunCoversHEAD reports whether the run started no earlier than the
-// HEAD commit, so it exercised the committed code.
-func trustRunCoversHEAD(root, runDir string) bool {
-	started, err := time.Parse(trustRunTimeLayout, filepath.Base(runDir))
-	if err != nil {
-		return false
+func shortCommit(commit string) string {
+	if len(commit) > 12 {
+		return commit[:12]
 	}
-	out, err := gitOutput(root, "log", "-1", "--format=%ct")
-	if err != nil {
-		return false
-	}
-	seconds, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
-	if err != nil {
-		return false
-	}
-	return !started.Before(time.Unix(seconds, 0))
+	return commit
 }
 
 func trustRecordings(r trust.DriverResult) []string {
