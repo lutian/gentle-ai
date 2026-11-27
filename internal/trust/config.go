@@ -81,6 +81,9 @@ func ParseConfig(content []byte) (Config, error) {
 	if err := validateDrivers(cfg.Drivers); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
 	}
+	if err := validateDriverScenarios(cfg.Drivers, cfg.Environment.Dependencies); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
+	}
 	for _, glob := range cfg.E2ETests {
 		if err := validRelGlob(glob); err != nil {
 			return Config{}, fmt.Errorf("%s: e2e_tests %v", ConfigRelPath, err)

@@ -1,10 +1,19 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/gentleman-programming/gentle-ai/v5/internal/trust"
 	"gopkg.in/yaml.v3"
@@ -142,4 +151,91 @@ func trustDependencyLines(env trust.Environment) []string {
 		}
 	}
 	return lines
+}
+
+// trustStubBaseURL is where a stub's admin API listens; tests replace it.
+var trustStubBaseURL = func(port string) string { return "http://127.0.0.1:" + port }
+
+func trustUsesScenarios(cfg trust.Config) bool {
+	for _, d := range cfg.Drivers {
+		if len(d.Scenarios) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// selectTrustScenarios resets every recorded stub to its default mappings and
+// loads the scenarios the driver picked on top; WireMock answers with the
+// most recently added mapping, so a scenario overrides the defaults it repeats.
+func selectTrustScenarios(ctx context.Context, root, feature string, cfg trust.Config, ports, scenarios map[string]string) error {
+	client := &http.Client{Timeout: 10 * time.Second}
+	post := func(base, route string, body []byte) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+route, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			answer, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			// refusal:by-design operator-knowledge: every caller wraps this answer in a message that names the rerun command.
+			return fmt.Errorf("POST %s answered %d: %s", route, resp.StatusCode, strings.TrimSpace(string(answer)))
+		}
+		return nil
+	}
+	for _, d := range cfg.Environment.Dependencies {
+		if d.Kind() != trust.DependencyRecordings {
+			continue
+		}
+		base := trustStubBaseURL(ports[d.Port])
+		if err := post(base, "/__admin/mappings/reset", nil); err != nil {
+			return fmt.Errorf("stub %s did not reset to its default mappings: %v; fix it and rerun 'gentle-ai trust run --cwd %s --feature %s'", d.Name, err, root, feature)
+		}
+		scenario := scenarios[d.Name]
+		if scenario == "" {
+			continue
+		}
+		rel := path.Join(path.Clean(d.Recordings), trust.ScenarioMappingsDir(scenario))
+		dir := filepath.Join(root, filepath.FromSlash(rel))
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return fmt.Errorf("scenario %s of %s has no folder %s; create it or fix the driver and rerun 'gentle-ai trust run --cwd %s --feature %s'", scenario, d.Name, rel, root, feature)
+		}
+		var files []string
+		if err := filepath.WalkDir(dir, func(p string, entry fs.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() && strings.EqualFold(filepath.Ext(p), ".json") {
+				files = append(files, p)
+			}
+			return err
+		}); err != nil {
+			return fmt.Errorf("scenario %s of %s cannot be read: %v; fix it and rerun 'gentle-ai trust run --cwd %s --feature %s'", scenario, d.Name, err, root, feature)
+		}
+		sort.Strings(files)
+		for _, file := range files {
+			content, err := os.ReadFile(file)
+			if err != nil {
+				return fmt.Errorf("scenario %s of %s cannot be read: %v; fix it and rerun 'gentle-ai trust run --cwd %s --feature %s'", scenario, d.Name, err, root, feature)
+			}
+			var many struct {
+				Mappings []json.RawMessage `json:"mappings"`
+			}
+			if err := json.Unmarshal(content, &many); err != nil {
+				return fmt.Errorf("scenario %s of %s: %s is not a WireMock mapping: %v; fix it and rerun 'gentle-ai trust run --cwd %s --feature %s'", scenario, d.Name, filepath.Base(file), err, root, feature)
+			}
+			items := many.Mappings
+			if items == nil {
+				items = []json.RawMessage{content}
+			}
+			for _, item := range items {
+				if err := post(base, "/__admin/mappings", item); err != nil {
+					return fmt.Errorf("scenario %s of %s did not load: %v; fix it and rerun 'gentle-ai trust run --cwd %s --feature %s'", scenario, d.Name, err, root, feature)
+				}
+			}
+		}
+	}
+	return nil
 }

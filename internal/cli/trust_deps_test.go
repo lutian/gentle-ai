@@ -167,7 +167,7 @@ func TestRunTrustEvidenceListsWhatEachDependencyRan(t *testing.T) {
 	writeProjectFile(t, root, "stubs/payments/mappings/pay.json", `{"request": {"method": "GET", "url": "/pay/1"}, "response": {"status": 200}}`)
 	commitAll(t, root, "add dependencies")
 	writeRun(t, root, time.Now().Add(time.Second),
-		trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true},
+		trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true, Scenarios: map[string]string{"payments": "refused"}},
 		trust.DriverResult{Name: "web", Kind: trust.DriverPlaywright, Passed: true, Artifacts: []string{"web.webm"}})
 
 	out, err := runEvidence(t, root, "--risk", "Risk: none")
@@ -176,6 +176,7 @@ func TestRunTrustEvidenceListsWhatEachDependencyRan(t *testing.T) {
 	}
 	body := evidenceFile(t, out)
 	for _, want := range []string{
+		"| items (scenario payments: refused) | http | PASS |",
 		"## Dependencies",
 		"- postgres: real service, image `postgres:16.4`",
 		"- bff: stub from the OpenAPI contract `contracts/bff.yaml`",

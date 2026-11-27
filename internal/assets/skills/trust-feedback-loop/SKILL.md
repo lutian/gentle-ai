@@ -102,6 +102,8 @@ A dependency entry, next to `compose` and `ports` under `environment`:
       openapi: contracts/bff.yaml # served from its examples
 ```
 
+To prove an error path, give the driver a scenario: put WireMock mappings in `<recordings>/scenarios/<name>/mappings/` (a `402`, a `fixedDelayMilliseconds` for a timeout, a `fault` for a dropped connection) and add `scenarios: {<dependency>: <name>}` to the driver. Each driver starts from the default mappings. For an `openapi` stub, send `Prefer: code=404` in the flow's `headers` instead.
+
 `trust check` validates `trust.yaml` but not the flow files. A mistake in a flow shows up at `trust run`.
 
 ## Scaffolding a Stack Without a Kit

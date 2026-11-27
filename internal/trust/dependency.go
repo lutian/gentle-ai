@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -137,6 +138,36 @@ func validateDependencies(deps []Dependency, ports []string) error {
 				if rel != "" && !isProjectRelative(rel) {
 					return fail("openapi and recordings must be project-relative")
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// ScenarioMappingsDir is where a recordings dependency keeps the mappings of
+// one scenario, relative to its recordings folder.
+func ScenarioMappingsDir(scenario string) string { return path.Join("scenarios", scenario, "mappings") }
+
+func validateDriverScenarios(drivers []DriverSpec, deps []Dependency) error {
+	byName := map[string]Dependency{}
+	for _, d := range deps {
+		byName[d.Name] = d
+	}
+	for _, driver := range drivers {
+		names := make([]string, 0, len(driver.Scenarios))
+		for name := range driver.Scenarios {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			dep, ok := byName[name]
+			switch {
+			case !ok:
+				return fmt.Errorf("drivers: %s selects a scenario of %s, which is not in environment.dependencies", driver.Name, name)
+			case dep.Kind() != DependencyRecordings:
+				return fmt.Errorf("drivers: %s selects a scenario of %s, which has no recordings; an OpenAPI stub picks its response per request with the Prefer header, such as Prefer: code=404", driver.Name, name)
+			case !driverNamePattern.MatchString(driver.Scenarios[name]):
+				return fmt.Errorf("drivers: %s scenario %q of %s must be lowercase letters, digits and dashes", driver.Name, driver.Scenarios[name], name)
 			}
 		}
 	}

@@ -44,6 +44,7 @@ type stubMapping struct {
 		JSONBody     json.RawMessage `json:"jsonBody"`
 		Body         *string         `json:"body"`
 		BodyFileName string          `json:"bodyFileName"`
+		Fault        string          `json:"fault"`
 	} `json:"response"`
 }
 
@@ -62,22 +63,23 @@ func CheckStubContracts(root string, cfg Config) ([]Violation, error) {
 				Message: fmt.Sprintf("the contract of dependency %s cannot be read: %v", d.Name, err)})
 			continue
 		}
-		mappings := filepath.Join(root, filepath.FromSlash(path.Clean(d.Recordings)), "mappings")
-		var files []string
-		err = filepath.WalkDir(mappings, func(p string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if !entry.IsDir() && strings.EqualFold(filepath.Ext(p), ".json") {
-				files = append(files, p)
-			}
-			return nil
-		})
-		if errors.Is(err, fs.ErrNotExist) {
+		recordings := filepath.Join(root, filepath.FromSlash(path.Clean(d.Recordings)))
+		if _, err := os.Stat(filepath.Join(recordings, "mappings")); err != nil {
 			violations = append(violations, Violation{Path: d.Recordings, Line: 1, Rule: RuleStubContractDrift,
 				Message: fmt.Sprintf("dependency %s has no mappings folder in %s to check against %s", d.Name, d.Recordings, d.OpenAPI)})
 			continue
 		}
+		var files []string
+		err = filepath.WalkDir(recordings, func(p string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(recordings, p)
+			if !entry.IsDir() && strings.EqualFold(filepath.Ext(p), ".json") && isMappingFile(filepath.ToSlash(rel)) {
+				files = append(files, p)
+			}
+			return nil
+		})
 		if err != nil {
 			return nil, fmt.Errorf("read the recordings of dependency %s: %w", d.Name, err)
 		}
@@ -91,6 +93,16 @@ func CheckStubContracts(root string, cfg Config) ([]Violation, error) {
 		}
 	}
 	return violations, nil
+}
+
+// isMappingFile reports whether a path inside a recordings folder holds
+// mappings: the default ones or those of a scenario.
+func isMappingFile(rel string) bool {
+	if strings.HasPrefix(rel, "mappings/") {
+		return true
+	}
+	parts := strings.SplitN(rel, "/", 4)
+	return len(parts) == 4 && parts[0] == "scenarios" && parts[2] == "mappings"
 }
 
 func loadStubContract(root, rel string) (*stubContract, error) {
@@ -207,6 +219,9 @@ func (c *stubContract) checkMapping(root, recordings string, m stubMapping) stri
 			}
 		}
 		return fmt.Sprintf("%s %s is not in %s (the path has %s)", method, route, c.rel, strings.Join(has, ", "))
+	}
+	if m.Response.Fault != "" {
+		return ""
 	}
 	status := m.Response.Status
 	if status == 0 {

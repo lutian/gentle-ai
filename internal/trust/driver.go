@@ -49,6 +49,9 @@ type DriverSpec struct {
 	Artifacts []string `yaml:"artifacts,omitempty"`
 	// Timeout is a Go duration; the driver is stopped and fails after it.
 	Timeout string `yaml:"timeout,omitempty"`
+	// Scenarios picks, per recordings dependency, the scenario folder whose
+	// mappings are loaded on top of the default ones while this driver runs.
+	Scenarios map[string]string `yaml:"scenarios,omitempty"`
 }
 
 // DefaultDriverTimeout bounds a driver that sets no timeout.
@@ -206,6 +209,8 @@ type DriverResult struct {
 	Detail    string   `json:"detail,omitempty"`
 	Artifacts []string `json:"artifacts"`
 	Seconds   float64  `json:"seconds"`
+	// Scenarios are the stub scenarios the driver ran against.
+	Scenarios map[string]string `json:"scenarios,omitempty"`
 }
 
 // Driver drives the application the way a person would and reports whether

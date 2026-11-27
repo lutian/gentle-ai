@@ -345,13 +345,25 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 		<-ctx.Done()
 		stopSignals()
 	}()
+	scenariosFor := func(ctx context.Context, spec trust.DriverSpec) error {
+		if !trustUsesScenarios(cfg) {
+			return nil
+		}
+		return selectTrustScenarios(ctx, root, feature, cfg, state.Ports, spec.Scenarios)
+	}
 	interrupted := false
 	for _, spec := range cfg.Drivers {
 		if ctx.Err() != nil {
 			interrupted = true
 			break
 		}
-		result := trust.RunDriver(ctx, trust.RunRequest{Root: root, ArtifactDir: artifacts, Env: env, Spec: spec})
+		var result trust.DriverResult
+		if err := scenariosFor(ctx, spec); err != nil {
+			result = trust.DriverResult{Name: spec.Name, Kind: spec.Kind, Detail: err.Error(), Scenarios: spec.Scenarios}
+		} else {
+			result = trust.RunDriver(ctx, trust.RunRequest{Root: root, ArtifactDir: artifacts, Env: env, Spec: spec})
+			result.Scenarios = spec.Scenarios
+		}
 		report.Results = append(report.Results, result)
 		if !result.Passed {
 			failed++
@@ -364,6 +376,9 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 				_, _ = fmt.Fprintf(stdout, "FAIL %s (%s): %s\n", result.Name, result.Kind, result.Detail)
 			}
 		}
+	}
+	if trustUsesScenarios(cfg) && ctx.Err() == nil {
+		_ = selectTrustScenarios(ctx, root, feature, cfg, state.Ports, nil)
 	}
 	if interrupted || ctx.Err() != nil {
 		interrupted = true

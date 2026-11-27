@@ -306,7 +306,16 @@ func renderTrustEvidence(feature, commit, specRel string, proofs []trust.SpecPro
 	w("| Driver | Kind | Result | Time |")
 	w("| --- | --- | --- | --- |")
 	for _, r := range run.Results {
-		w("| %s | %s | PASS | %.1fs |", r.Name, r.Kind, r.Seconds)
+		name := r.Name
+		if len(r.Scenarios) > 0 {
+			var picked []string
+			for dep, scenario := range r.Scenarios {
+				picked = append(picked, dep+": "+scenario)
+			}
+			sort.Strings(picked)
+			name += " (scenario " + strings.Join(picked, ", ") + ")"
+		}
+		w("| %s | %s | PASS | %.1fs |", name, r.Kind, r.Seconds)
 	}
 	w("")
 	w("## Recordings")
