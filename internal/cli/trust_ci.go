@@ -48,10 +48,10 @@ func runTrustCI(args []string, stdout io.Writer) error {
 		}
 	}
 	if !trustCIRepoPattern.MatchString(repo) {
-		return fmt.Errorf("trust ci: --gentle-ai-repo must be an https git URL, got %q", repo)
+		return fmt.Errorf("trust ci: --gentle-ai-repo must be an https git URL, got %q; rerun 'gentle-ai trust ci init --cwd %s --gentle-ai-repo https://github.com/<owner>/gentle-ai'", repo, args[3])
 	}
 	if !trustCIRefPattern.MatchString(ref) || strings.Contains(ref, "..") {
-		return fmt.Errorf("trust ci: --gentle-ai-ref must be a branch or tag name, got %q", ref)
+		return fmt.Errorf("trust ci: --gentle-ai-ref must be a branch or tag name, got %q; rerun 'gentle-ai trust ci init --cwd %s --gentle-ai-ref <branch-or-tag>'", ref, args[3])
 	}
 	root, err := trustProjectRoot(args[3])
 	if err != nil {
