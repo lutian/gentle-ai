@@ -245,11 +245,12 @@ func trustEnvDown(root, feature string, stdout io.Writer) error {
 }
 
 type trustRunReport struct {
-	Schema    string               `json:"schema"`
-	Feature   string               `json:"feature"`
-	Passed    bool                 `json:"passed"`
-	Artifacts string               `json:"artifacts"`
-	Results   []trust.DriverResult `json:"results"`
+	Schema      string               `json:"schema"`
+	Feature     string               `json:"feature"`
+	Passed      bool                 `json:"passed"`
+	Interrupted bool                 `json:"interrupted,omitempty"`
+	Artifacts   string               `json:"artifacts"`
+	Results     []trust.DriverResult `json:"results"`
 }
 
 func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error {
@@ -287,6 +288,12 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 	// not reach them; forward it by cancelling their context.
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	// After the first interrupt, restore the default handling so a second
+	// Ctrl-C stops gentle-ai even while a driver is still cleaning up.
+	go func() {
+		<-ctx.Done()
+		stopSignals()
+	}()
 	interrupted := false
 	for _, spec := range cfg.Drivers {
 		if ctx.Err() != nil {
@@ -307,6 +314,11 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 			}
 		}
 	}
+	if interrupted || ctx.Err() != nil {
+		interrupted = true
+		report.Interrupted = true
+		report.Passed = false
+	}
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return err
@@ -323,7 +335,7 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 	} else {
 		_, _ = fmt.Fprintf(stdout, "artifacts: %s\n", artifacts)
 	}
-	if interrupted || ctx.Err() != nil {
+	if interrupted {
 		return fmt.Errorf("trust run: interrupted after %d of %d drivers; drivers were stopped; rerun 'gentle-ai trust run --cwd %s --feature %s'", len(report.Results), len(cfg.Drivers), root, feature)
 	}
 	if failed > 0 {
