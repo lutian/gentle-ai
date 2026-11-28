@@ -20,6 +20,9 @@ const (
 const (
 	PrismImage    = "stoplight/prism:5.14.2"
 	WireMockImage = "wiremock/wiremock:3.9.2"
+	// PrismPort and WireMockPort are where each image listens.
+	PrismPort    = 4010
+	WireMockPort = 8080
 )
 
 // Dependency is a service the application needs while drivers run. Data

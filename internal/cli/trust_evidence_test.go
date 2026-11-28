@@ -241,7 +241,7 @@ func TestRunTrustEvidenceRejectsARunOfUncommittedChanges(t *testing.T) {
 
 	out, err := runEvidence(t, root, "--risk", "Risk: none")
 
-	if err == nil || !strings.Contains(out, "missing: a trust run of the current commit; the latest run tested uncommitted changes") {
+	if err == nil || !strings.Contains(out, "missing: a trust run of the current commit; the latest run tested uncommitted changes") || !strings.Contains(out, "add the files drivers write to .gitignore") {
 		t.Fatalf("err = %v, output %s", err, out)
 	}
 }

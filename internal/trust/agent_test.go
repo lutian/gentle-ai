@@ -161,3 +161,33 @@ func TestClaudeRunnerAgainstTheRealClaude(t *testing.T) {
 		t.Fatalf("result = %#v, file %q, err %v", result, content, err)
 	}
 }
+
+func TestClaudeRunnerKeepsAServiceRateLimitAFailure(t *testing.T) {
+	runner, _ := fakeClaude(t, `{"type":"result","is_error":true,"result":"The payments API returned its rate limit error, so the test failed"}`, 1)
+
+	if result := runner.Run(context.Background(), AgentRun{Dir: t.TempDir(), Prompt: "x"}); result.Status != AgentFailed {
+		t.Fatalf("result = %#v, want a failure, not a usage limit", result)
+	}
+}
+
+func TestClaudeRunnerNamesAStopFromTheCaller(t *testing.T) {
+	slow, _ := fakeClaude(t, `{}`, 0)
+	bin, _ := slow.LookPath("claude")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	result := slow.Run(ctx, AgentRun{Dir: t.TempDir(), Prompt: "x"})
+
+	if result.Status != AgentFailed || result.Reason != "claude stopped: context deadline exceeded" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestAddWorktreeRefusesARefThatLooksLikeAnOption(t *testing.T) {
+	if err := AddWorktree(context.Background(), t.TempDir(), filepath.Join(t.TempDir(), "wt"), "--orphan"); err == nil || !strings.Contains(err.Error(), "ref --orphan must not start with -") {
+		t.Fatalf("err = %v", err)
+	}
+}

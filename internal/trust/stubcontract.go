@@ -95,6 +95,21 @@ func CheckStubContracts(root string, cfg Config) ([]Violation, error) {
 	return violations, nil
 }
 
+// ParseWireMockMappings splits a WireMock mappings file, which holds one
+// mapping or a list under "mappings", into its mappings.
+func ParseWireMockMappings(content []byte) ([]json.RawMessage, error) {
+	var many struct {
+		Mappings []json.RawMessage `json:"mappings"`
+	}
+	if err := json.Unmarshal(content, &many); err != nil {
+		return nil, err
+	}
+	if many.Mappings != nil {
+		return many.Mappings, nil
+	}
+	return []json.RawMessage{json.RawMessage(content)}, nil
+}
+
 // isMappingFile reports whether a path inside a recordings folder holds
 // mappings: the default ones or those of a scenario.
 func isMappingFile(rel string) bool {
@@ -123,7 +138,7 @@ func loadStubContract(root, rel string) (*stubContract, error) {
 		return nil, errors.New("it has no paths")
 	}
 	c := &stubContract{rel: rel, draft: jsonschema.Draft4, compiled: map[string]*jsonschema.Schema{}}
-	if version, _ := doc["openapi"].(string); strings.HasPrefix(version, "3.1") {
+	if version := fmt.Sprint(doc["openapi"]); strings.HasPrefix(version, "3.1") {
 		c.draft = jsonschema.Draft2020
 	} else {
 		doc = normalizeContract(doc, true).(map[string]any)
@@ -170,22 +185,17 @@ func (c *stubContract) check(root, recordings, file string) []string {
 	if err != nil {
 		return []string{fmt.Sprintf("cannot be read: %v", err)}
 	}
-	var many struct {
-		Mappings []stubMapping `json:"mappings"`
-	}
-	var one stubMapping
-	if err := json.Unmarshal(content, &many); err != nil {
+	raws, err := ParseWireMockMappings(content)
+	if err != nil {
 		return []string{fmt.Sprintf("is not a WireMock mapping: %v", err)}
 	}
-	list := many.Mappings
-	if list == nil {
-		if err := json.Unmarshal(content, &one); err != nil {
-			return []string{fmt.Sprintf("is not a WireMock mapping: %v", err)}
-		}
-		list = []stubMapping{one}
-	}
 	var messages []string
-	for _, m := range list {
+	for _, raw := range raws {
+		var m stubMapping
+		if err := json.Unmarshal(raw, &m); err != nil {
+			messages = append(messages, fmt.Sprintf("is not a WireMock mapping: %v", err))
+			continue
+		}
 		if message := c.checkMapping(root, recordings, m); message != "" {
 			messages = append(messages, message)
 		}

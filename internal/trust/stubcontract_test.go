@@ -163,3 +163,42 @@ func TestCheckStubContractsHonorsNullableFromOpenAPI30(t *testing.T) {
 		t.Fatalf("violations = %#v, err = %v", violations, err)
 	}
 }
+
+func TestCheckStubContractsCoversOpenAPI31RangesDefaultAndProblemJSON(t *testing.T) {
+	root := stubProject(t, map[string]string{
+		"null.json":     `{"request": {"method": "GET", "url": "/pay/1"}, "response": {"status": 201, "jsonBody": {"status": null}}}`,
+		"wrong.json":    `{"request": {"method": "GET", "url": "/pay/2"}, "response": {"status": 201, "jsonBody": {"status": 3}}}`,
+		"problem.json":  `{"request": {"method": "GET", "url": "/pay/3"}, "response": {"status": 503, "jsonBody": {"title": 7}}}`,
+		"problem2.json": `{"request": {"method": "GET", "url": "/pay/4"}, "response": {"status": 503, "jsonBody": {"title": "down"}}}`,
+		"const.json":    `{"request": {"method": "GET", "url": "/pay/5"}, "response": {"status": 200, "jsonBody": {"kind": "cash"}}}`,
+	})
+	contract := `openapi: 3.1
+paths:
+  /pay/{id}:
+    get:
+      responses:
+        "2XX":
+          description: ok
+          content:
+            application/json:
+              schema: {type: object, properties: {status: {type: [string, "null"]}, kind: {const: card}}}
+        default:
+          description: error
+          content:
+            application/problem+json:
+              schema: {type: object, properties: {title: {type: string}}}
+`
+	if err := os.WriteFile(filepath.Join(root, "contracts", "pay.yaml"), []byte(contract), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	violations, err := CheckStubContracts(root, stubConfig())
+
+	got := map[string]string{}
+	for _, v := range violations {
+		got[v.Path] = v.Message
+	}
+	if err != nil || len(got) != 3 || !strings.Contains(got["stubs/pay/mappings/const.json"], "at /kind:") || !strings.Contains(got["stubs/pay/mappings/wrong.json"], "at /status:") || !strings.Contains(got["stubs/pay/mappings/problem.json"], "at /title:") {
+		t.Fatalf("violations = %v, err = %v", got, err)
+	}
+}

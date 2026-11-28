@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -212,5 +215,45 @@ func TestRunTrustCheckBlocksARecordingThatDriftsFromItsContract(t *testing.T) {
 	want := "stubs/payments/mappings/pay.json:1 stub-contract-drift: GET /pay/1 -> 200: the body does not match the contract schema for GET /pay/{id}: missing property 'status'"
 	if err == nil || !strings.Contains(out, want) {
 		t.Fatalf("err = %v, output %s, want %q", err, out, want)
+	}
+}
+
+func TestRunTrustEnvRefusesAnAppComposeItCannotReadForTheNameCheck(t *testing.T) {
+	root := depsProject(t, true)
+	writeProjectFile(t, root, "api/compose.yaml", "services: [\n")
+	calls := fakeCompose(t, "")
+
+	_, err := runTrustCapture("env", "up", "--cwd", root, "--feature", "items")
+
+	if err == nil || !strings.Contains(err.Error(), "trust env: api/compose.yaml is not valid YAML, so the dependency names cannot be checked against its services") || len(*calls) != 0 {
+		t.Fatalf("err = %v, calls %d", err, len(*calls))
+	}
+}
+
+func TestRunTrustEnvUpWaitsForEachStubToListen(t *testing.T) {
+	root := depsProject(t, false)
+	fakeCompose(t, "")
+	var waited []string
+	trustWaitForStub = func(_ context.Context, name, port string) error {
+		waited = append(waited, name+"="+port)
+		return nil
+	}
+
+	out, err := runTrustCapture("env", "up", "--cwd", root, "--feature", "items")
+
+	if err != nil || len(waited) != 2 || !strings.HasPrefix(waited[0], "bff=") || !strings.HasPrefix(waited[1], "payments=") || !strings.Contains(out, strings.TrimPrefix(waited[1], "payments=")) {
+		t.Fatalf("err = %v, waited %q, output %s", err, waited, out)
+	}
+}
+
+func TestTrustWaitForStubAcceptsAnyHTTPAnswer(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	previous := trustStubBaseURL
+	trustStubBaseURL = func(string) string { return server.URL }
+	t.Cleanup(func() { trustStubBaseURL = previous })
+
+	if err := trustWaitForStub(context.Background(), "bff", "0"); err != nil {
+		t.Fatalf("err = %v, want a 404 to count as ready", err)
 	}
 }

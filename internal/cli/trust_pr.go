@@ -57,10 +57,12 @@ func runTrustPR(args []string, stdout io.Writer) error {
 	}
 	upstream = strings.TrimSpace(upstream)
 	counts, err := gitOutput(root, "rev-list", "--left-right", "--count", "HEAD...@{u}")
-	ahead, behind, _ := strings.Cut(strings.TrimSpace(counts), "\t")
 	if err != nil {
 		return fmt.Errorf("trust pr: compare %s with %s: %w; rerun 'gentle-ai trust pr --cwd %s ...'", branch, upstream, err, root)
 	}
+	// The left count is commits only on HEAD (ahead), the right count
+	// commits only on the upstream (behind).
+	ahead, behind, _ := strings.Cut(strings.TrimSpace(counts), "\t")
 	if behind != "0" {
 		return fmt.Errorf("trust pr: %s has commits that %s does not; update with 'git pull --rebase', rerun 'gentle-ai trust run' and 'gentle-ai trust pr --cwd %s ...'", upstream, branch, root)
 	}

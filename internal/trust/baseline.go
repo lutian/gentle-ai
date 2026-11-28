@@ -205,6 +205,20 @@ func ConfigWeakening(base, current Config) []Violation {
 			weakened = append(weakened, fmt.Sprintf("e2e_tests %s removed", glob))
 		}
 	}
+	for _, dep := range base.Environment.Dependencies {
+		var match *Dependency
+		for i := range current.Environment.Dependencies {
+			if current.Environment.Dependencies[i].Name == dep.Name {
+				match = &current.Environment.Dependencies[i]
+			}
+		}
+		switch {
+		case match == nil:
+			weakened = append(weakened, fmt.Sprintf("dependency %s removed", dep.Name))
+		case !reflect.DeepEqual(*match, dep):
+			weakened = append(weakened, fmt.Sprintf("dependency %s changed", dep.Name))
+		}
+	}
 	for _, driver := range base.Drivers {
 		match, found := findDriver(current.Drivers, driver.Name)
 		switch {

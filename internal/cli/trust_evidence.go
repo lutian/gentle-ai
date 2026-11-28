@@ -128,7 +128,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	case run.Commit == "":
 		missing = append(missing, fmt.Sprintf("a trust run of the current commit; the latest run %s records no commit; rerun %s", filepath.Base(runDir), runCommand))
 	case run.Dirty:
-		missing = append(missing, fmt.Sprintf("a trust run of the current commit; the latest run tested uncommitted changes; commit them and rerun %s", runCommand))
+		missing = append(missing, fmt.Sprintf("a trust run of the current commit; the latest run tested uncommitted changes; commit them (and add the files drivers write to .gitignore) and rerun %s", runCommand))
 	case run.Commit != head:
 		missing = append(missing, fmt.Sprintf("a trust run of the current commit; the latest run tested %s, not HEAD %s; rerun %s", shortCommit(run.Commit), shortCommit(head), runCommand))
 	default:

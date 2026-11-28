@@ -65,7 +65,9 @@ func NewClaudeRunner() *ClaudeRunner {
 
 // usageLimitPattern matches the messages Claude Code prints when the
 // account is out of usage.
-var usageLimitPattern = regexp.MustCompile(`(?i)hit your .*limit|usage limit|rate limit|limit reached`)
+// usageLimitPattern matches only Claude Code's own account-limit messages,
+// so a run that fails on some service's rate limit stays a failure.
+var usageLimitPattern = regexp.MustCompile(`(?i)\byou'?ve hit your [^.\n]*limit|claude (ai )?usage limit reached`)
 
 // Run runs the prompt and classifies the outcome.
 func (r *ClaudeRunner) Run(ctx context.Context, run AgentRun) AgentResult {
@@ -82,6 +84,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 	if run.Model != "" {
 		args = append(args, "--model", run.Model)
 	}
+	parent := ctx
 	if run.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, run.Timeout)
@@ -94,8 +97,11 @@ func (r *ClaudeRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return AgentResult{Status: AgentFailed, Reason: fmt.Sprintf("claude did not finish within %s", run.Timeout)}
+	if ctx.Err() != nil {
+		if run.Timeout > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+			return AgentResult{Status: AgentFailed, Reason: fmt.Sprintf("claude did not finish within %s", run.Timeout)}
+		}
+		return AgentResult{Status: AgentFailed, Reason: "claude stopped: " + ctx.Err().Error()}
 	}
 	var reply struct {
 		IsError        bool    `json:"is_error"`
@@ -140,6 +146,9 @@ func firstLine(s string) string {
 
 // AddWorktree checks out ref, detached, in a new worktree at dir.
 func AddWorktree(ctx context.Context, repo, dir, ref string) error {
+	if strings.HasPrefix(ref, "-") || strings.HasPrefix(dir, "-") {
+		return fmt.Errorf("git worktree add: ref %s must not start with -", ref)
+	}
 	if out, err := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "add", "--detach", "--quiet", dir, ref).CombinedOutput(); err != nil {
 		return fmt.Errorf("git worktree add %s: %v: %s", dir, err, strings.TrimSpace(string(out)))
 	}

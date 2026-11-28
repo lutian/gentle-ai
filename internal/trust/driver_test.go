@@ -178,3 +178,25 @@ func TestParseConfigKeepsTheExistingDriverMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigWeakeningReportsARemovedOrChangedDependency(t *testing.T) {
+	pay := Dependency{Name: "pay", Port: "P", OpenAPI: "contracts/pay.yaml", Recordings: "stubs/pay"}
+	base := Config{Version: 1, Enabled: true, Environment: Environment{Dependencies: []Dependency{pay}}}
+
+	removed := base
+	removed.Environment = Environment{}
+	changed := base
+	unchecked := pay
+	unchecked.OpenAPI = ""
+	changed.Environment = Environment{Dependencies: []Dependency{unchecked}}
+
+	if got := ConfigWeakening(base, removed); len(got) != 1 || got[0].Message != "dependency pay removed" {
+		t.Fatalf("removed: %#v", got)
+	}
+	if got := ConfigWeakening(base, changed); len(got) != 1 || got[0].Message != "dependency pay changed" {
+		t.Fatalf("changed: %#v", got)
+	}
+	if got := ConfigWeakening(base, base); len(got) != 0 {
+		t.Fatalf("unchanged: %#v", got)
+	}
+}

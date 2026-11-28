@@ -230,6 +230,10 @@ func trustEnvUp(root, feature string, stdout io.Writer) error {
 		_, _ = composeDown(root, state)
 		return fmt.Errorf("trust env: docker compose up failed: %w\n%s\nthe partial environment was removed; fix it and rerun 'gentle-ai trust env up --cwd %s --feature %s'", err, strings.TrimSpace(string(out)), root, feature)
 	}
+	if err := waitForTrustStubs(context.Background(), cfg.Environment, state.Ports); err != nil {
+		_, _ = composeDown(root, state)
+		return fmt.Errorf("trust env: %w; the environment was removed; check the stub's logs and rerun 'gentle-ai trust env up --cwd %s --feature %s'", err, root, feature)
+	}
 	if err := writeTrustEnvState(root, state); err != nil {
 		if _, downErr := composeDown(root, state); downErr != nil {
 			return fmt.Errorf("%w; removing the started project also failed: %v; run 'docker compose -p %s down -v'", err, downErr, state.Project)
@@ -377,8 +381,8 @@ func runTrustRun(root, feature string, jsonOutput bool, stdout io.Writer) error 
 			}
 		}
 	}
-	if trustUsesScenarios(cfg) && ctx.Err() == nil {
-		_ = selectTrustScenarios(ctx, root, feature, cfg, state.Ports, nil)
+	if trustUsesScenarios(cfg) {
+		resetTrustStubs(root, feature, cfg, state.Ports, stdout)
 	}
 	if interrupted || ctx.Err() != nil {
 		interrupted = true

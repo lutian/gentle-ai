@@ -33,7 +33,9 @@ func fakeCompose(t *testing.T, fail string) *[]composeCall {
 		}
 		return nil, nil
 	}
-	t.Cleanup(func() { trustCompose = previous })
+	previousWait := trustWaitForStub
+	trustWaitForStub = func(context.Context, string, string) error { return nil }
+	t.Cleanup(func() { trustCompose, trustWaitForStub = previous, previousWait })
 	return &calls
 }
 

@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -49,15 +48,18 @@ func writeTrustDepsCompose(root, feature string, env trust.Environment) (string,
 	rerun := fmt.Sprintf("fix environment.dependencies in %s and rerun 'gentle-ai trust env up --cwd %s --feature %s'", trust.ConfigRelPath, root, feature)
 	appServices := map[string]bool{}
 	if env.Compose != "" {
-		if content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(env.Compose))); err == nil {
-			var app struct {
-				Services map[string]any `yaml:"services"`
-			}
-			if yaml.Unmarshal(content, &app) == nil {
-				for name := range app.Services {
-					appServices[name] = true
-				}
-			}
+		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(env.Compose)))
+		if err != nil {
+			return "", fmt.Errorf("trust env: read %s to check the dependency names against its services: %v; fix environment.compose and rerun 'gentle-ai trust env up --cwd %s --feature %s'", env.Compose, err, root, feature)
+		}
+		var app struct {
+			Services map[string]any `yaml:"services"`
+		}
+		if err := yaml.Unmarshal(content, &app); err != nil {
+			return "", fmt.Errorf("trust env: %s is not valid YAML, so the dependency names cannot be checked against its services: %v; fix it and rerun 'gentle-ai trust env up --cwd %s --feature %s'", env.Compose, err, root, feature)
+		}
+		for name := range app.Services {
+			appServices[name] = true
 		}
 	}
 	file := depsComposeFile{Services: map[string]depsComposeService{}}
@@ -83,6 +85,8 @@ func writeTrustDepsCompose(root, feature string, env trust.Environment) (string,
 				service.Volumes = append(service.Volumes, abs(m.From)+":"+m.To+":ro")
 			}
 			if len(d.Healthcheck) > 0 {
+				// Checked every 2s for up to a minute, so a database has time to
+				// apply its seed before up returns.
 				service.Healthcheck = &depsComposeHealth{Test: append([]string{"CMD"}, d.Healthcheck...), Interval: "2s", Timeout: "5s", Retries: 30}
 			}
 			file.Services[d.Name] = service
@@ -94,7 +98,7 @@ func writeTrustDepsCompose(root, feature string, env trust.Environment) (string,
 			file.Services[d.Name] = depsComposeService{
 				Image:   trust.PrismImage,
 				Command: []string{"mock", "-h", "0.0.0.0", "/contract/" + filepath.Base(contract)},
-				Ports:   []string{port + ":4010"},
+				Ports:   []string{fmt.Sprintf("%s:%d", port, trust.PrismPort)},
 				Volumes: []string{filepath.Dir(contract) + ":/contract:ro"},
 			}
 		case trust.DependencyRecordings:
@@ -108,7 +112,7 @@ func writeTrustDepsCompose(root, feature string, env trust.Environment) (string,
 			}
 			file.Services[d.Name] = depsComposeService{
 				Image:   trust.WireMockImage,
-				Ports:   []string{port + ":8080"},
+				Ports:   []string{fmt.Sprintf("%s:%d", port, trust.WireMockPort)},
 				Volumes: []string{abs(d.Recordings) + ":/home/wiremock:ro"},
 			}
 		}
@@ -151,6 +155,56 @@ func trustDependencyLines(env trust.Environment) []string {
 		}
 	}
 	return lines
+}
+
+// trustWaitForStub waits until a stub answers HTTP: compose's --wait only
+// waits on healthchecks, the stub images have none, and Docker's port proxy
+// accepts connections before the server inside listens, so only an HTTP
+// answer (any status) proves it is ready. Tests replace it.
+var trustWaitForStub = func(ctx context.Context, name, port string) error {
+	client := &http.Client{Timeout: 2 * time.Second}
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, trustStubBaseURL(port)+"/", nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			// refusal:by-design operator-knowledge: the env up caller wraps this with the rerun command.
+			return fmt.Errorf("stub %s did not answer HTTP on port %s within 90s: %v", name, port, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func waitForTrustStubs(ctx context.Context, env trust.Environment, ports map[string]string) error {
+	for _, d := range env.Dependencies {
+		if d.Kind() != trust.DependencyImage {
+			if err := trustWaitForStub(ctx, d.Name, ports[d.Port]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// resetTrustStubs puts every recorded stub back on its default mappings after
+// a run, even an interrupted one, so a scenario never outlives its driver.
+func resetTrustStubs(root, feature string, cfg trust.Config, ports map[string]string, stdout io.Writer) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := selectTrustScenarios(ctx, root, feature, cfg, ports, nil); err != nil {
+		_, _ = fmt.Fprintf(stdout, "warning: %v\n", err)
+	}
 }
 
 // trustStubBaseURL is where a stub's admin API listens; tests replace it.
@@ -220,15 +274,9 @@ func selectTrustScenarios(ctx context.Context, root, feature string, cfg trust.C
 			if err != nil {
 				return fmt.Errorf("scenario %s of %s cannot be read: %v; fix it and rerun 'gentle-ai trust run --cwd %s --feature %s'", scenario, d.Name, err, root, feature)
 			}
-			var many struct {
-				Mappings []json.RawMessage `json:"mappings"`
-			}
-			if err := json.Unmarshal(content, &many); err != nil {
+			items, err := trust.ParseWireMockMappings(content)
+			if err != nil {
 				return fmt.Errorf("scenario %s of %s: %s is not a WireMock mapping: %v; fix it and rerun 'gentle-ai trust run --cwd %s --feature %s'", scenario, d.Name, filepath.Base(file), err, root, feature)
-			}
-			items := many.Mappings
-			if items == nil {
-				items = []json.RawMessage{content}
 			}
 			for _, item := range items {
 				if err := post(base, "/__admin/mappings", item); err != nil {
