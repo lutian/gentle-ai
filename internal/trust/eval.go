@@ -95,6 +95,15 @@ func evalRecordPath(recordDir, skill string) string {
 }
 
 // ReadEvalRecord returns the stored outcome of the skill's latest eval.
+// ParseEvalRecord decodes a stored eval record.
+func ParseEvalRecord(content []byte) (EvalRecord, error) {
+	var record EvalRecord
+	if err := json.Unmarshal(content, &record); err != nil {
+		return EvalRecord{}, err
+	}
+	return record, nil
+}
+
 func ReadEvalRecord(recordDir, skill string) (EvalRecord, bool, error) {
 	content, err := os.ReadFile(evalRecordPath(recordDir, skill))
 	if errors.Is(err, fs.ErrNotExist) {

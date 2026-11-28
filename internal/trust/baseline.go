@@ -219,6 +219,11 @@ func ConfigWeakening(base, current Config) []Violation {
 			weakened = append(weakened, fmt.Sprintf("dependency %s changed", dep.Name))
 		}
 	}
+	for _, e := range base.SkillEvals {
+		if _, found := current.SkillEvalFor(e.Skill); !found {
+			weakened = append(weakened, fmt.Sprintf("skill eval %s removed", e.Skill))
+		}
+	}
 	for _, driver := range base.Drivers {
 		match, found := findDriver(current.Drivers, driver.Name)
 		switch {

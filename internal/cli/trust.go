@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -345,6 +347,11 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 		}
 		meta = append(meta, e2eViolations...)
 	}
+	skillViolations, err := checkSkillEvals(root, cfg, base, files, opts.trackedOnly)
+	if err != nil {
+		return err
+	}
+	meta = append(meta, skillViolations...)
 	mapViolations, err := trust.CheckFeatureMap(root, cfg, files)
 	if err != nil {
 		return err
@@ -427,6 +434,63 @@ func loadTrustBase(root, ref string) (trustBase, error) {
 		return trustBase{}, fmt.Errorf("trust check: baseline at %s: %w; rerun 'gentle-ai trust check --cwd %s --base-ref <commit>' with a readable base", ref, err, root)
 	}
 	return base, nil
+}
+
+// checkSkillEvals blocks every SKILL.md that differs from the base revision
+// (or is new) without a passing eval of its current content. Committed-only
+// checks read both the skill and its record from HEAD.
+func checkSkillEvals(root string, cfg trust.Config, base trustBase, files []string, trackedOnly bool) ([]trust.Violation, error) {
+	if base.ref == "" {
+		return nil, nil
+	}
+	read := func(rel string) ([]byte, bool, error) {
+		if trackedOnly {
+			return gitShowAt(root, "HEAD", rel)
+		}
+		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("trust check: read %s: %w; rerun 'gentle-ai trust check --cwd %s'", rel, err, root)
+		}
+		return content, true, nil
+	}
+	var violations []trust.Violation
+	for _, file := range files {
+		if !trust.IsSkillFile(file) {
+			continue
+		}
+		current, found, err := read(file)
+		if err != nil || !found {
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		previous, existed, err := gitShowAt(root, base.ref, file)
+		if err != nil {
+			return nil, err
+		}
+		if existed && bytes.Equal(previous, current) {
+			continue
+		}
+		dir := path.Dir(file)
+		var record *trust.EvalRecord
+		if content, found, err := read(trust.SkillEvalRecordRelPath(dir)); err != nil {
+			return nil, err
+		} else if found {
+			parsed, err := trust.ParseEvalRecord(content)
+			if err != nil {
+				return nil, fmt.Errorf("trust check: %s is unreadable (%v); rerun 'gentle-ai trust eval --cwd %s --skill %s --task <task-file>' to rewrite it", trust.SkillEvalRecordRelPath(dir), err, root, dir)
+			}
+			record = &parsed
+		}
+		if v, blocked := trust.CheckSkillEval(root, cfg, dir, current, record); blocked {
+			violations = append(violations, v)
+		}
+	}
+	return violations, nil
 }
 
 // checkE2EChanges compares the E2E tests the base revision declares with the
