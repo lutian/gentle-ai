@@ -17,6 +17,15 @@ var contributorSkills = []model.SkillID{
 	model.SkillSystemicIssueTriage,
 }
 
+// trustSkills are gentle-trust's opt-in skills: selectable with `--skills`
+// or the TUI picker for projects that use `gentle-ai trust`, but no preset
+// installs them.
+var trustSkills = []model.SkillID{
+	model.SkillTrustLoop,
+	model.SkillTrustFeedbackLoop,
+	model.SkillTrustFeatureMap,
+}
+
 // selectableFoundationSkills is the canonical display order of the retained
 // general skills. Contributor skills keep their historical positions.
 var selectableFoundationSkills = []model.SkillID{
@@ -33,9 +42,12 @@ var selectableFoundationSkills = []model.SkillID{
 	model.SkillWorkUnitCommits,
 	model.SkillRDDDefectWorkflow,
 	model.SkillSystemicIssueTriage,
+	model.SkillTrustLoop,
+	model.SkillTrustFeedbackLoop,
+	model.SkillTrustFeatureMap,
 }
 
-var foundationSkills = excludeSkills(selectableFoundationSkills, contributorSkills)
+var foundationSkills = excludeSkills(excludeSkills(selectableFoundationSkills, contributorSkills), trustSkills)
 
 func excludeSkills(src, exclude []model.SkillID) []model.SkillID {
 	excluded := make(map[model.SkillID]struct{}, len(exclude))

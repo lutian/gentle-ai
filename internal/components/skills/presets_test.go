@@ -73,6 +73,9 @@ func TestSkillsForPresetFullIncludesAll(t *testing.T) {
 		model.SkillCommentWriter:       true,
 		model.SkillRDDDefectWorkflow:   true,
 		model.SkillSystemicIssueTriage: true,
+		model.SkillTrustLoop:           true,
+		model.SkillTrustFeedbackLoop:   true,
+		model.SkillTrustFeatureMap:     true,
 	}
 	if len(selectableOnly) != len(contributorOnly) {
 		t.Fatalf("selectable inventory has %d skills outside the full preset (%v), want exactly the %d contributor skills", len(selectableOnly), selectableOnly, len(contributorOnly))
@@ -176,5 +179,27 @@ func TestRequestedBundledSkillsAreInPresetSkillSets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTrustSkillsAreSelectableButNoPresetInstallsThem(t *testing.T) {
+	trust := []model.SkillID{model.SkillTrustLoop, model.SkillTrustFeedbackLoop, model.SkillTrustFeatureMap}
+	selectable := map[model.SkillID]bool{}
+	for _, id := range AllSkillIDs() {
+		selectable[id] = true
+	}
+	for _, id := range trust {
+		if !selectable[id] {
+			t.Errorf("%s is not selectable with --skills", id)
+		}
+	}
+	for _, preset := range []model.PresetID{model.PresetFullGentleman, model.PresetEcosystemOnly, model.PresetMinimal, "", "unknown"} {
+		for _, id := range SkillsForPreset(preset) {
+			for _, t2 := range trust {
+				if id == t2 {
+					t.Errorf("SkillsForPreset(%q) installs the opt-in trust skill %s", preset, id)
+				}
+			}
+		}
 	}
 }

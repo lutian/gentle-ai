@@ -39,6 +39,10 @@ var mvpSkills = []Skill{
 	{ID: model.SkillWorkUnitCommits, Name: "work-unit-commits", Category: "workflow", Priority: "p0"},
 	{ID: model.SkillRDDDefectWorkflow, Name: "rdd-defect-workflow", Category: "workflow", Priority: "p0"},
 	{ID: model.SkillSystemicIssueTriage, Name: "systemic-issue-triage", Category: "workflow", Priority: "p0"},
+	// gentle-trust skills (opt-in)
+	{ID: model.SkillTrustLoop, Name: "trust-loop", Category: "trust", Priority: "p1"},
+	{ID: model.SkillTrustFeedbackLoop, Name: "trust-feedback-loop", Category: "trust", Priority: "p1"},
+	{ID: model.SkillTrustFeatureMap, Name: "trust-feature-map", Category: "trust", Priority: "p1"},
 }
 
 func MVPSkills() []Skill {

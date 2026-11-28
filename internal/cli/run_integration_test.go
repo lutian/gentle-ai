@@ -2941,3 +2941,25 @@ func TestRunInstall_Context7WorkspaceScope_FailurePath(t *testing.T) {
 		t.Fatalf("RunInstall() with unwriteable workspace target expected error, got nil")
 	}
 }
+
+func TestRunInstallInstallsTheTrustSkillsWhenSelected(t *testing.T) {
+	home := t.TempDir()
+	restoreHome, restoreCommand, restoreLookPath := osUserHomeDir, runCommand, cmdLookPath
+	t.Cleanup(func() { osUserHomeDir, runCommand, cmdLookPath = restoreHome, restoreCommand, restoreLookPath })
+	osUserHomeDir = func() (string, error) { return home, nil }
+	runCommand = func(string, ...string) error { return nil }
+	cmdLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }
+
+	_, err := RunInstall([]string{"--agent", "claude-code", "--preset", "custom", "--component", "skills", "--skills", "trust-loop,trust-feedback-loop,trust-feature-map"}, system.DetectionResult{})
+	if err != nil {
+		t.Fatalf("RunInstall() error = %v", err)
+	}
+
+	for _, id := range []string{"trust-loop", "trust-feedback-loop", "trust-feature-map"} {
+		path := filepath.Join(home, ".claude", "skills", id, "SKILL.md")
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("expected %s: %v", path, err)
+		}
+	}
+	assertFileContains(t, filepath.Join(home, ".claude", "skills", "trust-loop", "SKILL.md"), "gentle-ai trust check")
+}
