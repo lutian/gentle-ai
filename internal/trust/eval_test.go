@@ -313,3 +313,32 @@ func TestRunEvalSeesTheWorkOfACandidateThatCommits(t *testing.T) {
 		t.Fatalf("the judge did not see the committed work:\n%s", agents.prompts["judge"][0])
 	}
 }
+
+func TestRunEvalStoppedByTheCallerKeepsThePausedRecord(t *testing.T) {
+	repo, skill := evalRepo(t)
+	req := evalRequest(repo, skill)
+	agents := &scriptedAgents{judge: func(int) string { return verdict(1, true) }, limitAt: "judge"}
+	if report, err := RunEval(context.Background(), req, agents); err != nil || report.Status != EvalPaused {
+		t.Fatalf("setup: report = %#v, err = %v", report, err)
+	}
+	before, err := os.ReadFile(filepath.Join(req.RecordDir, "fix-bugs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	agents.limitAt = ""
+	agents.candidate = func(int, AgentRun) AgentResult {
+		cancel()
+		return AgentResult{Status: AgentFailed, Reason: "claude stopped: context canceled"}
+	}
+
+	report, err := RunEval(ctx, req, agents)
+
+	if err == nil || !strings.Contains(err.Error(), "the eval was stopped") || report.Status == EvalNeedsDecision {
+		t.Fatalf("report = %#v, err = %v; want a stop, not an outcome", report, err)
+	}
+	after, _ := os.ReadFile(filepath.Join(req.RecordDir, "fix-bugs.json"))
+	if string(after) != string(before) {
+		t.Fatalf("the stop rewrote the record:\nbefore %s\nafter  %s", before, after)
+	}
+}

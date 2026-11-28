@@ -230,6 +230,11 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		if err != nil {
 			return EvalReport{}, err
 		}
+		// A stop by the caller is not an outcome: candidates it cancelled
+		// must not count as failures, and the stored record stays as it was.
+		if err := ctx.Err(); err != nil {
+			return EvalReport{}, stoppedEval(err)
+		}
 		// A usage limit pauses the whole eval even when another candidate
 		// failed, so no paid work is thrown away as an error.
 		for _, c := range candidates {
@@ -259,6 +264,9 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 			case AgentFailed:
 				return EvalReport{}, fmt.Errorf("the judge could not run: %s", judged.Reason)
 			}
+			if err := ctx.Err(); err != nil {
+				return EvalReport{}, stoppedEval(err)
+			}
 			var v evalVerdict
 			if err := json.Unmarshal([]byte(extractJSON(judged.Output)), &v); err != nil || len(v.Candidates) == 0 {
 				return EvalReport{}, fmt.Errorf("the judge did not return a verdict: %s", firstLine(judged.Output))
@@ -286,6 +294,9 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		case AgentFailed:
 			return EvalReport{}, fmt.Errorf("the skill could not be revised: %s", revision.Reason)
 		}
+		if err := ctx.Err(); err != nil {
+			return EvalReport{}, stoppedEval(err)
+		}
 		next := stripFence(revision.Output)
 		if strings.TrimSpace(next) == "" {
 			return EvalReport{}, errors.New("the revision of the skill is empty")
@@ -295,6 +306,10 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 	detail := strings.Join(failures, "\n")
 	report := EvalReport{Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail}
 	return report, writeEvalRecord(req.RecordDir, EvalRecord{Skill: name, ContentHash: hash, Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail})
+}
+
+func stoppedEval(cause error) error {
+	return fmt.Errorf("the eval was stopped (%v); the stored record is unchanged, rerun the same command to resume", cause)
 }
 
 func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill []byte, task, dir string, agents AgentRunner) ([]evalCandidate, error) {
