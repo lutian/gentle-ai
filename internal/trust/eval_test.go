@@ -630,3 +630,62 @@ func TestRunEvalRunsOnlyItsOwnTaskWithoutAMerge(t *testing.T) {
 		t.Fatalf("err = %v, exams %d, candidates %d", err, len(agents.prompts["exam"]), len(agents.prompts["candidate"]))
 	}
 }
+
+func TestRunEvalMovesTheSupportingFilesOfAMergedSkill(t *testing.T) {
+	repo, _ := evalRepo(t)
+	skill := addNewSkill(t, repo, "skills/test-first", "---\nname: test-first\n---\nRun scripts/check.sh.\n")
+	if err := os.MkdirAll(filepath.Join(skill, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "scripts", "check.sh"), []byte("#!/bin/sh\necho check\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var installed []string
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }, merge: mergedSkill,
+		dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "same job"}`}
+	agents.candidate = func(_ int, run AgentRun) AgentResult {
+		content, _ := os.ReadFile(filepath.Join(run.Dir, ".claude", "skills", "fix-bugs", "scripts", "check.sh"))
+		installed = append(installed, string(content))
+		return AgentResult{}
+	}
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
+
+	if err != nil || report.Status != EvalPassed {
+		t.Fatalf("report = %#v, err = %v", report, err)
+	}
+	for _, content := range installed {
+		if content != "#!/bin/sh\necho check\n" {
+			t.Fatalf("a candidate did not get the merged skill's script: %q", installed)
+		}
+	}
+	moved := filepath.Join(repo, "skills", "fix-bugs", "scripts", "check.sh")
+	info, err := os.Stat(moved)
+	if err != nil || info.Mode().Perm()&0o100 == 0 {
+		t.Fatalf("the script was not moved into skills/fix-bugs with its mode: %v %v", info, err)
+	}
+	if _, err := os.Stat(skill); !os.IsNotExist(err) {
+		t.Fatalf("the merged-away folder is still there: %v", err)
+	}
+}
+
+func TestRunEvalDoesNotMergeASkillWhoseFilesConflict(t *testing.T) {
+	repo, _ := evalRepo(t)
+	skill := addNewSkill(t, repo, "skills/test-first", "---\nname: test-first\n---\nx\n")
+	for dir, content := range map[string]string{skill: "new\n", filepath.Join(repo, "skills", "fix-bugs"): "old\n"} {
+		if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agents := &scriptedAgents{merge: mergedSkill, dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "same job"}`}
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
+
+	want := "the skill does the same job as skills/fix-bugs, but both have notes.md with different content; merge that file by hand into skills/fix-bugs, then rerun"
+	if err != nil || report.Status != EvalNeedsDecision || report.Detail != want || len(agents.prompts["merge"]) != 0 {
+		t.Fatalf("report = %#v, err = %v\nwant %q", report, err, want)
+	}
+	if _, err := os.Stat(filepath.Join(skill, "notes.md")); err != nil {
+		t.Fatalf("the conflicting file was touched: %v", err)
+	}
+}

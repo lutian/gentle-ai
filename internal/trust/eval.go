@@ -59,6 +59,9 @@ type EvalRequest struct {
 	// their eval runs (skill_evals), so a merge into an existing skill is
 	// also proven on the task that skill was made for.
 	SkillTasks map[string]string
+	// mergeFrom is the new skill folder whose supporting files go with a
+	// merge, so candidates get every file the merged rules point to.
+	mergeFrom string
 }
 
 // EvalReport is what RunEval found.
@@ -224,6 +227,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 	useTarget := func(m evalMerge) {
 		merge = m
 		target.Skill = filepath.Join(req.Root, filepath.FromSlash(m.into))
+		target.mergeFrom = req.Skill
 		targetName, targetFile = filepath.Base(target.Skill), filepath.Join(target.Skill, SkillFileName)
 	}
 	resumed := false
@@ -262,6 +266,14 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 			existing, err := os.ReadFile(filepath.Join(req.Root, filepath.FromSlash(verdict.duplicateOf), SkillFileName))
 			if err != nil {
 				return EvalReport{}, fmt.Errorf("read %s: %w", verdict.duplicateOf, err)
+			}
+			conflict, err := mergeConflict(req.Skill, filepath.Join(req.Root, filepath.FromSlash(verdict.duplicateOf)))
+			if err != nil {
+				return EvalReport{}, err
+			}
+			if conflict != "" {
+				detail := fmt.Sprintf("the skill does the same job as %s, but both have %s with different content; merge that file by hand into %s, then rerun", verdict.duplicateOf, conflict, verdict.duplicateOf)
+				return EvalReport{Status: EvalNeedsDecision, Detail: detail}, writeEvalRecord(req.RecordDir, record(EvalNeedsDecision, 0, detail))
 			}
 			useTarget(evalMerge{into: verdict.duplicateOf, why: verdict.why, targetHash: SkillContentHash(existing)})
 			merged, limited, err := mergeSkills(ctx, req, verdict, existing, original, agents)
@@ -420,7 +432,11 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 				return EvalReport{}, err
 			}
 			if merge.into != "" {
-				// Only one skill may solve a problem: the merged-away one goes.
+				// Only one skill may solve a problem: the merged-away one goes,
+				// after its supporting files join the skill it was merged into.
+				if err := copySupportingFiles(req.Skill, target.Skill); err != nil {
+					return EvalReport{}, fmt.Errorf("move the files of %s into %s: %w; %s was kept", req.Skill, merge.into, err, req.Skill)
+				}
 				if err := os.RemoveAll(req.Skill); err != nil {
 					return EvalReport{}, fmt.Errorf("remove %s after merging it into %s: %w", req.Skill, merge.into, err)
 				}
@@ -484,7 +500,7 @@ func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill 
 			return nil, fmt.Errorf("read the start commit of %s: %w", wt, err)
 		}
 		bases[i] = strings.TrimSpace(string(base))
-		if err := installEvalSkill(req.Skill, name, skill, wt); err != nil {
+		if err := installEvalSkill(req.Skill, req.mergeFrom, name, skill, wt); err != nil {
 			return nil, err
 		}
 	}
@@ -514,7 +530,7 @@ func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill 
 
 // installEvalSkill copies the skill folder into the worktree's project
 // skills, with SKILL.md replaced by the version under test.
-func installEvalSkill(source, name string, skill []byte, worktree string) error {
+func installEvalSkill(source, mergeFrom, name string, skill []byte, worktree string) error {
 	target := filepath.Join(worktree, ".claude", "skills", name)
 	err := filepath.WalkDir(source, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -533,6 +549,9 @@ func installEvalSkill(source, name string, skill []byte, worktree string) error 
 		}
 		return os.WriteFile(filepath.Join(target, rel), content, 0o644)
 	})
+	if err == nil && mergeFrom != "" {
+		err = copySupportingFiles(mergeFrom, target)
+	}
 	if err != nil {
 		return fmt.Errorf("install the skill in %s: %w", worktree, err)
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -199,4 +200,73 @@ func mergeSkills(ctx context.Context, req EvalRequest, verdict dedupeVerdict, ex
 func mergeTargetUnchanged(root string, record EvalRecord) bool {
 	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(record.MergedInto), SkillFileName))
 	return err == nil && SkillContentHash(content) == record.TargetHash
+}
+
+// supportingFiles lists the regular files of a skill folder besides its
+// SKILL.md, relative to the folder.
+func supportingFiles(dir string) ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(dir, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if rel != SkillFileName {
+			files = append(files, rel)
+		}
+		return nil
+	})
+	return files, err
+}
+
+// mergeConflict returns the first supporting file both skills have with
+// different content, which a merge cannot fold together on its own.
+func mergeConflict(from, into string) (string, error) {
+	files, err := supportingFiles(from)
+	if err != nil {
+		return "", fmt.Errorf("list the files of %s: %w", from, err)
+	}
+	for _, rel := range files {
+		theirs, err := os.ReadFile(filepath.Join(into, rel))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", filepath.Join(into, rel), err)
+		}
+		ours, err := os.ReadFile(filepath.Join(from, rel))
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", filepath.Join(from, rel), err)
+		}
+		if !bytes.Equal(ours, theirs) {
+			return filepath.ToSlash(rel), nil
+		}
+	}
+	return "", nil
+}
+
+// copySupportingFiles copies the supporting files of from into into, with
+// their modes, so the merged skill keeps every file its rules point to.
+func copySupportingFiles(from, into string) error {
+	files, err := supportingFiles(from)
+	if err != nil {
+		return err
+	}
+	for _, rel := range files {
+		info, err := os.Stat(filepath.Join(from, rel))
+		if err != nil {
+			return err
+		}
+		content, err := os.ReadFile(filepath.Join(from, rel))
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(into, rel)), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(into, rel), content, info.Mode().Perm()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
