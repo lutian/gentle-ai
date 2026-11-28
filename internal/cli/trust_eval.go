@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -103,6 +104,10 @@ func runTrustEval(args []string, stdout io.Writer) error {
 	}
 	switch report.Status {
 	case trust.EvalPassed:
+		if report.MergedInto != "" {
+			_, _ = fmt.Fprintf(stdout, "trust eval: %s does the same job as %s (%s); merged into it, the merge passed in %s (%s) and %s was removed; review %s before you commit it\n", name, report.MergedInto, report.MergeReason, plural(report.Iterations, "iteration"), plural(opts.candidates, "candidate"), opts.skill, path.Join(report.MergedInto, trust.SkillFileName))
+			return nil
+		}
 		_, _ = fmt.Fprintf(stdout, "trust eval: %s passed in %s (%s)\n", name, plural(report.Iterations, "iteration"), plural(opts.candidates, "candidate"))
 		if report.Revised {
 			_, _ = fmt.Fprintf(stdout, "trust eval: the passing skill is a revision, written to %s; review the change before you commit it\n", filepath.Join(opts.skill, "SKILL.md"))
@@ -110,6 +115,15 @@ func runTrustEval(args []string, stdout io.Writer) error {
 		return nil
 	case trust.EvalPaused:
 		return fmt.Errorf("trust eval: paused by the usage limit (%s); rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s' after it resets", report.Detail, root, opts.skill, opts.task)
+	case trust.EvalNeedsDecision:
+		if report.MergedInto != "" {
+			_, _ = fmt.Fprintf(stdout, "%s\n", report.Detail)
+			return fmt.Errorf("trust eval: %s needs your decision: it does the same job as %s (%s), and their merge still failed after %s; both skills are unchanged; change them or the task and rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", name, report.MergedInto, report.MergeReason, plural(report.Iterations, "iteration"), root, opts.skill, opts.task)
+		}
+		if report.Iterations == 0 {
+			return fmt.Errorf("trust eval: %s needs your decision: %s; then rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", name, report.Detail, root, opts.skill, opts.task)
+		}
+		fallthrough
 	default:
 		_, _ = fmt.Fprintf(stdout, "%s\n", report.Detail)
 		return fmt.Errorf("trust eval: %s needs your decision: it still failed after %s; change the skill or the task and rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", name, plural(report.Iterations, "iteration"), root, opts.skill, opts.task)

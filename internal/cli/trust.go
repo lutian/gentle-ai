@@ -95,7 +95,10 @@ COMMANDS
             every criterion; a passing revision is written back to SKILL.md.
             Runs claude headless (--model); a usage limit pauses the eval
             (rerun to resume), and a skill that still fails needs your
-            decision. Candidates run Bash as your user: evaluate only skills
+            decision. A new skill is first compared with the project's other
+            skills: one doing the same or a similar job is merged into the
+            existing skill, the merge is proven, and the new folder is
+            removed. Candidates run Bash as your user: evaluate only skills
             you trust
 
 OPTIONS

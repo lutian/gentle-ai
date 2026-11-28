@@ -24,6 +24,8 @@ type scriptedAgents struct {
 	candidate      func(call int, run AgentRun) AgentResult
 	candidateCalls int
 	limitOnce      bool
+	dedupe         string
+	merge          string
 }
 
 func (s *scriptedAgents) Run(_ context.Context, run AgentRun) AgentResult {
@@ -61,6 +63,13 @@ func (s *scriptedAgents) Run(_ context.Context, run AgentRun) AgentResult {
 		return AgentResult{Status: AgentDone, Output: s.judge(s.judgeCalls)}
 	case "revise":
 		return AgentResult{Status: AgentDone, Output: s.revise}
+	case "dedupe":
+		if s.dedupe == "" {
+			return AgentResult{Status: AgentDone, Output: `{"duplicate_of": "", "why": "different purpose"}`}
+		}
+		return AgentResult{Status: AgentDone, Output: s.dedupe}
+	case "merge":
+		return AgentResult{Status: AgentDone, Output: s.merge}
 	}
 	return AgentResult{Status: AgentFailed, Reason: "unknown role " + role}
 }
@@ -340,5 +349,197 @@ func TestRunEvalStoppedByTheCallerKeepsThePausedRecord(t *testing.T) {
 	after, _ := os.ReadFile(filepath.Join(req.RecordDir, "fix-bugs.json"))
 	if string(after) != string(before) {
 		t.Fatalf("the stop rewrote the record:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+const mergedSkill = "---\nname: fix-bugs\n---\nWrite the test first. Run it and show it failing before the fix.\n"
+
+func addNewSkill(t *testing.T, repo, folder, content string) string {
+	t.Helper()
+	dir := filepath.Join(repo, filepath.FromSlash(folder))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func readSkill(t *testing.T, repo, folder string) string {
+	t.Helper()
+	content, _ := os.ReadFile(filepath.Join(repo, filepath.FromSlash(folder), "SKILL.md"))
+	return string(content)
+}
+
+func TestRunEvalSkipsDedupeForASkillAlreadyCommitted(t *testing.T) {
+	repo, skill := evalRepo(t)
+	addNewSkill(t, repo, "skills/other", "---\nname: other\ndescription: Something else.\n---\nOther.\n")
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }}
+
+	if _, err := RunEval(context.Background(), evalRequest(repo, skill), agents); err != nil {
+		t.Fatal(err)
+	}
+	if len(agents.prompts["dedupe"]) != 0 {
+		t.Fatalf("dedupe ran for a committed skill")
+	}
+}
+
+func TestRunEvalMergesANewSkillIntoTheSkillItDuplicates(t *testing.T) {
+	repo, _ := evalRepo(t)
+	skill := addNewSkill(t, repo, "skills/test-first", "---\nname: test-first\ndescription: Write a failing test, then fix.\n---\nShow the failing run.\n")
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }, merge: "```markdown\n" + mergedSkill + "```\n",
+		dedupe: "```json\n{\"duplicate_of\": \"skills/fix-bugs\", \"why\": \"both write the test before the fix.\"}\n```"}
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
+
+	if err != nil || report.Status != EvalPassed || report.MergedInto != "skills/fix-bugs" || !report.Revised {
+		t.Fatalf("report = %#v, err = %v", report, err)
+	}
+	dedupe := agents.prompts["dedupe"][0]
+	for _, part := range []string{"## Existing skill skills/fix-bugs", "Write the test first.", "Write a failing test, then fix.", "same or a similar job"} {
+		if !strings.Contains(dedupe, part) {
+			t.Fatalf("dedupe prompt misses %q:\n%s", part, dedupe)
+		}
+	}
+	if strings.Contains(dedupe, "## Existing skill skills/test-first") {
+		t.Fatalf("the new skill was compared with itself:\n%s", dedupe)
+	}
+	merge := agents.prompts["merge"][0]
+	for _, part := range []string{"Write the test first.", "Show the failing run.", "both write the test before the fix", "keep the name fix-bugs"} {
+		if !strings.Contains(merge, part) {
+			t.Fatalf("merge prompt misses %q:\n%s", part, merge)
+		}
+	}
+	for _, seen := range agents.skillsSeen {
+		if seen != mergedSkill {
+			t.Fatalf("a candidate used %q, want the merged skill", seen)
+		}
+	}
+	if got := readSkill(t, repo, "skills/fix-bugs"); got != mergedSkill {
+		t.Fatalf("skills/fix-bugs = %q, want the merged skill", got)
+	}
+	if _, err := os.Stat(skill); !os.IsNotExist(err) {
+		t.Fatalf("the merged-away skill is still there: %v", err)
+	}
+	record, found, _ := ReadEvalRecord(evalRequest(repo, skill).RecordDir, "fix-bugs")
+	if !found || record.Status != EvalPassed || record.ContentHash != SkillContentHash([]byte(mergedSkill)) {
+		t.Fatalf("record = %#v", record)
+	}
+	if _, found, _ := ReadEvalRecord(evalRequest(repo, skill).RecordDir, "test-first"); found {
+		t.Fatalf("the merged-away skill kept a record")
+	}
+}
+
+func TestRunEvalSendsAReusedNameToTheSameAnalysis(t *testing.T) {
+	repo, _ := evalRepo(t)
+	skill := addNewSkill(t, repo, "skills/fix-bugs-v2", "---\nname: fix-bugs\n---\nAgain.\n")
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }, merge: mergedSkill,
+		dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "same job"}`}
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
+
+	if err != nil || report.Status != EvalPassed || report.MergedInto != "skills/fix-bugs" {
+		t.Fatalf("report = %#v, err = %v", report, err)
+	}
+	if !strings.Contains(agents.prompts["dedupe"][0], "skills/fix-bugs already uses the name fix-bugs") {
+		t.Fatalf("dedupe prompt does not flag the reused name:\n%s", agents.prompts["dedupe"][0])
+	}
+}
+
+func TestRunEvalAsksToRenameASkillThatReusesANameForADifferentJob(t *testing.T) {
+	repo, _ := evalRepo(t)
+	skill := addNewSkill(t, repo, "skills/fix-bugs-v2", "---\nname: fix-bugs\n---\nDeploy.\n")
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }}
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
+
+	want := "the skill name fix-bugs is already used by skills/fix-bugs, which does a different job; rename the new skill"
+	if err != nil || report.Status != EvalNeedsDecision || report.Detail != want || len(agents.prompts["exam"]) != 0 {
+		t.Fatalf("report = %#v, err = %v\nwant detail %q", report, err, want)
+	}
+}
+
+func TestRunEvalGoesOnWithADistinctNewSkill(t *testing.T) {
+	repo, _ := evalRepo(t)
+	skill := addNewSkill(t, repo, "skills/deploy", "---\nname: deploy\ndescription: Ship it.\n---\nDeploy.\n")
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }}
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
+
+	if err != nil || report.Status != EvalPassed || report.MergedInto != "" || len(agents.prompts["dedupe"]) != 1 || len(agents.prompts["merge"]) != 0 {
+		t.Fatalf("report = %#v, err = %v", report, err)
+	}
+}
+
+func TestRunEvalKeepsBothSkillsWhenTheMergeStillFails(t *testing.T) {
+	repo, _ := evalRepo(t)
+	newSkill := "---\nname: test-first\n---\nShow the failing run.\n"
+	skill := addNewSkill(t, repo, "skills/test-first", newSkill)
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, false) }, merge: mergedSkill,
+		dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "same job"}`}
+	req := evalRequest(repo, skill)
+	req.Iterations = 1
+
+	report, err := RunEval(context.Background(), req, agents)
+
+	if err != nil || report.Status != EvalNeedsDecision || report.MergedInto != "skills/fix-bugs" {
+		t.Fatalf("report = %#v, err = %v", report, err)
+	}
+	if readSkill(t, repo, "skills/fix-bugs") != "---\nname: fix-bugs\n---\nWrite the test first.\n" || readSkill(t, repo, "skills/test-first") != newSkill {
+		t.Fatalf("a failed merge changed the skills")
+	}
+}
+
+func TestRunEvalResumesAPausedMergeWithoutMergingAgain(t *testing.T) {
+	repo, _ := evalRepo(t)
+	skill := addNewSkill(t, repo, "skills/test-first", "---\nname: test-first\n---\nShow the failing run.\n")
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }, merge: mergedSkill,
+		dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "same job"}`}
+	agents.candidate = func(call int, _ AgentRun) AgentResult {
+		if call == 1 {
+			return AgentResult{Status: AgentLimited, Reason: "You've hit your 5-hour limit · resets 1:50am"}
+		}
+		return AgentResult{}
+	}
+	if report, err := RunEval(context.Background(), evalRequest(repo, skill), agents); err != nil || report.Status != EvalPaused {
+		t.Fatalf("first run: report = %#v, err = %v", report, err)
+	}
+	agents.candidate = nil
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
+
+	if err != nil || report.Status != EvalPassed || report.MergedInto != "skills/fix-bugs" {
+		t.Fatalf("resumed: report = %#v, err = %v", report, err)
+	}
+	if len(agents.prompts["merge"]) != 1 || len(agents.prompts["exam"]) != 1 {
+		t.Fatalf("merged %d times and wrote %d exams, want once each", len(agents.prompts["merge"]), len(agents.prompts["exam"]))
+	}
+	if readSkill(t, repo, "skills/fix-bugs") != mergedSkill {
+		t.Fatalf("the resumed merge was not written")
+	}
+}
+
+func TestRunEvalPausesWhenTheDedupeAgentHitsTheLimit(t *testing.T) {
+	repo, _ := evalRepo(t)
+	skill := addNewSkill(t, repo, "skills/deploy", "---\nname: deploy\n---\nDeploy.\n")
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), &scriptedAgents{limitAt: "dedupe"})
+
+	if err != nil || report.Status != EvalPaused {
+		t.Fatalf("report = %#v, err = %v", report, err)
+	}
+}
+
+func TestRunEvalAcceptsTheSkillNameWhereTheFolderWasAskedFor(t *testing.T) {
+	repo, _ := evalRepo(t)
+	skill := addNewSkill(t, repo, "skills/test-first", "---\nname: test-first\n---\nShow the failing run.\n")
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }, merge: mergedSkill,
+		dedupe: `{"duplicate_of": "fix-bugs", "why": "same job"}`}
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
+
+	if err != nil || report.MergedInto != "skills/fix-bugs" {
+		t.Fatalf("report = %#v, err = %v", report, err)
 	}
 }

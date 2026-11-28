@@ -36,3 +36,16 @@ func TestConfigWeakeningReportsARemovedSkillEval(t *testing.T) {
 		t.Fatalf("a changed task is not a weakening: %#v", got)
 	}
 }
+
+func TestCheckSkillEvalNamesAFailedMerge(t *testing.T) {
+	cfg := Config{SkillEvals: []SkillEval{{Skill: "skills/test-first", Task: "evals/bug.md"}}}
+	content := []byte("---\nname: test-first\n---\nx\n")
+	record := EvalRecord{Status: EvalNeedsDecision, ContentHash: SkillContentHash(content), Iterations: 3, MergedInto: "skills/fix-bugs"}
+
+	v, blocked := CheckSkillEval("/p", cfg, "skills/test-first", content, &record)
+
+	want := "needs your decision: it does the same job as skills/fix-bugs, and their merge still failed after 3 iterations; change the skills or the task and rerun 'gentle-ai trust eval --cwd /p --skill skills/test-first --task evals/bug.md'"
+	if !blocked || v.Message != want {
+		t.Fatalf("v = %#v\nwant %s", v, want)
+	}
+}

@@ -11,6 +11,8 @@ import (
 type cliAgents struct {
 	judgePass bool
 	limitAt   string
+	dedupe    string
+	merge     string
 	runs      []trust.AgentRun
 }
 
@@ -26,6 +28,10 @@ func (a *cliAgents) Run(_ context.Context, run trust.AgentRun) trust.AgentResult
 		return trust.AgentResult{Status: trust.AgentDone, Output: `{"criteria": [{"id": "C1", "text": "adds a test"}]}`}
 	case "judge":
 		return trust.AgentResult{Status: trust.AgentDone, Output: `{"candidates": [{"candidate": 1, "criteria": [{"id": "C1", "pass": ` + map[bool]string{true: "true", false: "false"}[a.judgePass] + `, "why": "no test"}]}]}`}
+	case "dedupe":
+		return trust.AgentResult{Status: trust.AgentDone, Output: a.dedupe}
+	case "merge":
+		return trust.AgentResult{Status: trust.AgentDone, Output: a.merge}
 	case "revise":
 		return trust.AgentResult{Status: trust.AgentDone, Output: "---\nname: fix-bugs\n---\nRevised.\n"}
 	}
@@ -105,5 +111,36 @@ func TestRunTrustEvalRejectsBadOptions(t *testing.T) {
 	}
 	if _, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/none", "--task", "evals/fix-bugs.md"); err == nil || !strings.Contains(err.Error(), "trust eval: skills/none has no SKILL.md") {
 		t.Fatalf("missing skill: err = %v", err)
+	}
+}
+
+func TestRunTrustEvalMergesADuplicateSkillIntoTheExistingOne(t *testing.T) {
+	root := evalProject(t)
+	enableTrust(t, root, "version: 1\nenabled: true\nskill_evals:\n  - skill: skills/fix-bugs\n    task: evals/fix-bugs.md\n")
+	commitAll(t, root, "trust")
+	writeProjectFile(t, root, "skills/test-first/SKILL.md", "---\nname: test-first\n---\nTest first.\n")
+	useAgents(t, &cliAgents{judgePass: true, merge: "---\nname: fix-bugs\n---\nMerged.\n", dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "both write the test first"}`})
+
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/test-first", "--task", "evals/fix-bugs.md", "--candidates", "1")
+
+	want := "trust eval: test-first does the same job as skills/fix-bugs (both write the test first); merged into it, the merge passed in 1 iteration (1 candidate) and skills/test-first was removed; review skills/fix-bugs/SKILL.md before you commit it"
+	if err != nil || !strings.Contains(out, want) {
+		t.Fatalf("err = %v, output %s\nwant %s", err, out, want)
+	}
+	if out, err := runTrustCapture("check", "--cwd", root); err != nil {
+		t.Fatalf("check after the merge: err = %v, output %s", err, out)
+	}
+}
+
+func TestRunTrustEvalAsksToRenameASkillThatReusesAName(t *testing.T) {
+	root := evalProject(t)
+	writeProjectFile(t, root, "skills/fix-bugs-v2/SKILL.md", "---\nname: fix-bugs\n---\nDeploy.\n")
+	useAgents(t, &cliAgents{judgePass: true, dedupe: `{"duplicate_of": "", "why": "deploys"}`})
+
+	_, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs-v2", "--task", "evals/fix-bugs.md", "--candidates", "1")
+
+	want := "trust eval: fix-bugs-v2 needs your decision: the skill name fix-bugs is already used by skills/fix-bugs, which does a different job; rename the new skill; then rerun 'gentle-ai trust eval --cwd " + root + " --skill skills/fix-bugs-v2 --task evals/fix-bugs.md'"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v\nwant %s", err, want)
 	}
 }

@@ -82,6 +82,10 @@ func CheckSkillEval(root string, cfg Config, dir string, content []byte, record 
 		message = fmt.Sprintf("the skill changed and has no passing eval of this version; run %s and commit %s", rerun, SkillEvalRecordRelPath(dir))
 	case record.Status == EvalPassed:
 		return Violation{}, false
+	case record.Status == EvalNeedsDecision && record.MergedInto != "":
+		message = fmt.Sprintf("needs your decision: it does the same job as %s, and their merge still failed after %d iterations; change the skills or the task and rerun %s", record.MergedInto, record.Iterations, rerun)
+	case record.Status == EvalNeedsDecision && record.Iterations == 0:
+		message = fmt.Sprintf("needs your decision: %s; then rerun %s", record.Detail, rerun)
 	case record.Status == EvalNeedsDecision:
 		message = fmt.Sprintf("needs your decision: the eval of this version still failed after %d iterations; change the skill or the task and rerun %s", record.Iterations, rerun)
 	case record.Status == EvalPaused:

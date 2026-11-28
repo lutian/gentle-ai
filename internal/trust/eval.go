@@ -65,6 +65,10 @@ type EvalReport struct {
 	// already written back to SKILL.md.
 	Revised bool
 	Detail  string
+	// MergedInto names the existing skill a duplicate was merged into, and
+	// MergeReason why the two do the same job.
+	MergedInto  string
+	MergeReason string
 }
 
 // EvalRecord is the stored outcome for a skill; ContentHash ties a pass to
@@ -82,6 +86,11 @@ type EvalRecord struct {
 	Exam            []EvalCriterion `json:"exam,omitempty"`
 	Revision        string          `json:"revision,omitempty"`
 	ResumeIteration int             `json:"resume_iteration,omitempty"`
+	// A merge in progress keeps where it goes, why, and the hash of that
+	// skill when the merge was written, so a changed target is not resumed.
+	MergedInto  string `json:"merged_into,omitempty"`
+	MergeReason string `json:"merge_reason,omitempty"`
+	TargetHash  string `json:"target_hash,omitempty"`
 }
 
 // SkillContentHash identifies one version of a SKILL.md.
@@ -167,7 +176,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		return EvalReport{}, fmt.Errorf("candidates must be between 1 and %d and iterations between 1 and %d, got %d and %d", MaxEvalAgents, MaxEvalIterations, req.Candidates, req.Iterations)
 	}
 	name := filepath.Base(req.Skill)
-	skillFile := filepath.Join(req.Skill, "SKILL.md")
+	skillFile := filepath.Join(req.Skill, SkillFileName)
 	original, err := os.ReadFile(skillFile)
 	if err != nil {
 		return EvalReport{}, fmt.Errorf("read the skill: %w", err)
@@ -184,24 +193,71 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		Criteria []EvalCriterion `json:"criteria"`
 	}
 	current, revised, start := original, false, 1
+	// target is where the proven skill lands: the skill itself, or the
+	// existing skill a duplicate is merged into.
+	target := req
+	targetName, targetFile := name, skillFile
+	var merge evalMerge
+	useTarget := func(m evalMerge) {
+		merge = m
+		target.Skill = filepath.Join(req.Root, filepath.FromSlash(m.into))
+		targetName, targetFile = filepath.Base(target.Skill), filepath.Join(target.Skill, SkillFileName)
+	}
+	resumed := false
 	if previous, found, err := ReadEvalRecord(req.RecordDir, name); err == nil && found && previous.Status == EvalPaused && previous.ContentHash == hash && len(previous.Exam) > 0 {
-		examDoc.Criteria, start = previous.Exam, previous.ResumeIteration
-		if previous.Revision != "" {
-			current, revised = []byte(previous.Revision), true
+		if previous.MergedInto == "" || mergeTargetUnchanged(req.Root, previous) {
+			resumed = true
+			if previous.MergedInto != "" {
+				useTarget(evalMerge{into: previous.MergedInto, why: previous.MergeReason, targetHash: previous.TargetHash})
+			}
+			examDoc.Criteria, start = previous.Exam, previous.ResumeIteration
+			if previous.Revision != "" {
+				current, revised = []byte(previous.Revision), true
+			}
 		}
+	}
+	record := func(status EvalStatus, iterations int, detail string) EvalRecord {
+		return EvalRecord{Skill: name, ContentHash: hash, Status: status, Iterations: iterations, Detail: detail, MergedInto: merge.into, MergeReason: merge.why, TargetHash: merge.targetHash}
 	}
 	pause := func(reason string, iteration int) (EvalReport, error) {
-		record := EvalRecord{Skill: name, ContentHash: hash, Status: EvalPaused, Iterations: iteration, Detail: reason, Exam: examDoc.Criteria, ResumeIteration: max(iteration, 1)}
+		paused := record(EvalPaused, iteration, reason)
+		paused.Exam, paused.ResumeIteration = examDoc.Criteria, max(iteration, 1)
 		if revised {
-			record.Revision = string(current)
+			paused.Revision = string(current)
 		}
-		return EvalReport{Status: EvalPaused, Iterations: iteration, Detail: reason}, writeEvalRecord(req.RecordDir, record)
+		return EvalReport{Status: EvalPaused, Iterations: iteration, Detail: reason, MergedInto: merge.into, MergeReason: merge.why}, writeEvalRecord(req.RecordDir, paused)
 	}
 
+	if !resumed {
+		verdict, err := dedupeSkill(ctx, req, original, agents)
+		switch {
+		case err != nil:
+			return EvalReport{}, err
+		case verdict.limited != "":
+			return pause(verdict.limited, 0)
+		case verdict.duplicateOf != "":
+			existing, err := os.ReadFile(filepath.Join(req.Root, filepath.FromSlash(verdict.duplicateOf), SkillFileName))
+			if err != nil {
+				return EvalReport{}, fmt.Errorf("read %s: %w", verdict.duplicateOf, err)
+			}
+			useTarget(evalMerge{into: verdict.duplicateOf, why: verdict.why, targetHash: SkillContentHash(existing)})
+			merged, limited, err := mergeSkills(ctx, req, verdict, existing, original, agents)
+			switch {
+			case err != nil:
+				return EvalReport{}, err
+			case limited != "":
+				return pause(limited, 0)
+			}
+			current, revised = merged, true
+		case verdict.nameUsedBy != "":
+			detail := fmt.Sprintf("the skill name %s is already used by %s, which does a different job; rename the new skill", verdict.name, verdict.nameUsedBy)
+			return EvalReport{Status: EvalNeedsDecision, Detail: detail}, writeEvalRecord(req.RecordDir, record(EvalNeedsDecision, 0, detail))
+		}
+	}
 	if len(examDoc.Criteria) == 0 {
 		exam := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: "ROLE: exam\n" +
 			"You write the exam for a skill eval. Read the task and the skill below and write the acceptance criteria an independent judge can check from a candidate's final message and diff alone. Each criterion is one observable outcome.\n" +
-			"Reply with only JSON: {\"criteria\": [{\"id\": \"C1\", \"text\": \"...\"}]}\n\n## Task\n\n" + string(task) + "\n## Skill " + name + "\n\n" + string(original)})
+			"Reply with only JSON: {\"criteria\": [{\"id\": \"C1\", \"text\": \"...\"}]}\n\n## Task\n\n" + string(task) + "\n## Skill " + targetName + "\n\n" + string(current)})
 		switch exam.Status {
 		case AgentLimited:
 			return pause(exam.Reason, 0)
@@ -226,7 +282,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 	defer os.RemoveAll(runDir)
 	var failures []string
 	for iteration := start; iteration <= req.Iterations; iteration++ {
-		candidates, err := runEvalCandidates(ctx, req, name, current, string(task), filepath.Join(runDir, fmt.Sprintf("iteration-%d", iteration)), agents)
+		candidates, err := runEvalCandidates(ctx, target, targetName, current, string(task), filepath.Join(runDir, fmt.Sprintf("iteration-%d", iteration)), agents)
 		if err != nil {
 			return EvalReport{}, err
 		}
@@ -275,19 +331,31 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		}
 		if len(failures) == 0 {
 			if revised {
-				if err := os.WriteFile(skillFile, current, 0o644); err != nil {
+				if err := os.WriteFile(targetFile, current, 0o644); err != nil {
 					return EvalReport{}, fmt.Errorf("write the passing revision of the skill: %w", err)
 				}
 			}
-			report := EvalReport{Status: EvalPassed, Iterations: iteration, Revised: revised}
-			return report, writeEvalRecord(req.RecordDir, EvalRecord{Skill: name, ContentHash: SkillContentHash(current), Status: EvalPassed, Iterations: iteration})
+			report := EvalReport{Status: EvalPassed, Iterations: iteration, Revised: revised, MergedInto: merge.into, MergeReason: merge.why}
+			if err := writeEvalRecord(req.RecordDir, EvalRecord{Skill: targetName, ContentHash: SkillContentHash(current), Status: EvalPassed, Iterations: iteration}); err != nil {
+				return EvalReport{}, err
+			}
+			if merge.into != "" {
+				// Only one skill may solve a problem: the merged-away one goes.
+				if err := os.RemoveAll(req.Skill); err != nil {
+					return EvalReport{}, fmt.Errorf("remove %s after merging it into %s: %w", req.Skill, merge.into, err)
+				}
+				if err := os.Remove(evalRecordPath(req.RecordDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return EvalReport{}, fmt.Errorf("remove the record of %s after merging it: %w", name, err)
+				}
+			}
+			return report, nil
 		}
 		if iteration == req.Iterations {
 			break
 		}
 		revision := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: "ROLE: revise\n" +
 			"You maintain the skill below. Candidates that used it failed these criteria of the exam. Rewrite the skill so the next candidates meet every criterion; keep what already works.\n" +
-			"Reply with only the full new SKILL.md, frontmatter included.\n\n## Criteria\n\n" + criteria.String() + "\n## Failures\n\n" + strings.Join(failures, "\n") + "\n\n## Skill " + name + "\n\n" + string(current)})
+			"Reply with only the full new SKILL.md, frontmatter included.\n\n## Criteria\n\n" + criteria.String() + "\n## Failures\n\n" + strings.Join(failures, "\n") + "\n\n## Skill " + targetName + "\n\n" + string(current)})
 		switch revision.Status {
 		case AgentLimited:
 			return pause(revision.Reason, iteration)
@@ -304,8 +372,8 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		current, revised = []byte(next), true
 	}
 	detail := strings.Join(failures, "\n")
-	report := EvalReport{Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail}
-	return report, writeEvalRecord(req.RecordDir, EvalRecord{Skill: name, ContentHash: hash, Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail})
+	report := EvalReport{Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail, MergedInto: merge.into, MergeReason: merge.why}
+	return report, writeEvalRecord(req.RecordDir, record(EvalNeedsDecision, req.Iterations, detail))
 }
 
 func stoppedEval(cause error) error {
