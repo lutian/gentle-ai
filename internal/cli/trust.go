@@ -85,6 +85,14 @@ COMMANDS
             evidence is complete, then runs 'gh pr create' against --base
             (default main) with --title (default the last commit subject).
             It never pushes and never merges
+  eval      Prove a skill with agents: a coordinator writes the exam for
+            --task, up to 3 candidates (--candidates) do the task with the
+            skill in their own git worktrees, a tool-free judge scores every
+            criterion, and the coordinator revises the skill, for up to 3
+            iterations (--iterations). Passes only when every candidate meets
+            every criterion; a passing revision is written back to SKILL.md.
+            Runs claude headless (--model); a usage limit pauses the eval,
+            and a skill that still fails needs your decision
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
@@ -109,7 +117,7 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json] | gentle-ai trust kit <list|show|save|apply> ... | gentle-ai trust ci init --cwd <project-root> ... | gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | gentle-ai trust pr --cwd <project-root> ..."
+const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json] | gentle-ai trust kit <list|show|save|apply> ... | gentle-ai trust ci init --cwd <project-root> ... | gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | gentle-ai trust pr --cwd <project-root> ... | gentle-ai trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ..."
 
 type trustOptions struct {
 	json    bool
@@ -169,6 +177,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 	}
 	if args[0] == "pr" {
 		return runTrustPR(args, stdout)
+	}
+	if args[0] == "eval" {
+		return runTrustEval(args, stdout)
 	}
 	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
 		return errors.New(trustUsage)
