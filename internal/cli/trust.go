@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/gentleman-programming/gentle-ai/v5/internal/assets"
 	"github.com/gentleman-programming/gentle-ai/v5/internal/trust"
 )
 
@@ -39,6 +40,7 @@ USAGE
                     [--base-ref <ref>]
   gentle-ai trust ci init --cwd <project-root> [--gentle-ai-repo <https-url>]
                          [--gentle-ai-ref <branch-or-tag>] [--force]
+  gentle-ai trust stop-hook --agent <claude-code|codex>
 
 COMMANDS
   init      Create .gentle-ai/trust.yaml and record existing violations in
@@ -100,6 +102,12 @@ COMMANDS
             existing skill, the merge is proven, and the new folder is
             removed; a taken name gets a free one. Candidates run Bash as
             your user: evaluate only skills you trust
+  stop-hook Claude Code and Codex Stop hook (installed with the trust-loop
+            skill): reads the hook payload on stdin and, while trust check
+            fails in the payload's project, blocks the stop with the lines
+            to fix. Silent when trust is off, the check passes, every line
+            needs your decision or waits for the usage limit, or the same
+            failure came back 3 times in a session
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
@@ -124,7 +132,7 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json] | gentle-ai trust kit <list|show|save|apply> ... | gentle-ai trust ci init --cwd <project-root> ... | gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | gentle-ai trust pr --cwd <project-root> ... | gentle-ai trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ..."
+const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json] | gentle-ai trust kit <list|show|save|apply> ... | gentle-ai trust ci init --cwd <project-root> ... | gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | gentle-ai trust pr --cwd <project-root> ... | gentle-ai trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | gentle-ai trust stop-hook --agent <claude-code|codex>"
 
 type trustOptions struct {
 	json    bool
@@ -187,6 +195,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 	}
 	if args[0] == "eval" {
 		return runTrustEval(args, stdout)
+	}
+	if args[0] == "stop-hook" {
+		return runTrustStopHook(args, os.Stdin, stdout)
 	}
 	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
 		return errors.New(trustUsage)
@@ -478,6 +489,9 @@ func checkSkillEvals(root string, cfg trust.Config, base trustBase, files []stri
 		if existed && bytes.Equal(previous, current) {
 			continue
 		}
+		if shippedSkill(path.Base(path.Dir(file)), current) {
+			continue
+		}
 		dir := path.Dir(file)
 		var record *trust.EvalRecord
 		if content, found, err := read(trust.SkillEvalRecordRelPath(dir)); err != nil {
@@ -679,4 +693,12 @@ func trustProjectRoot(candidate string) (string, error) {
 		return "", fmt.Errorf("%q is not the git work tree root; rerun 'gentle-ai trust <init|status> --cwd %s'", candidate, canonicalRoot)
 	}
 	return canonical, nil
+}
+
+// shippedSkill reports whether content is, byte for byte, a skill gentle-ai
+// embeds and installs: it comes with the binary, so it needs no eval in the
+// project. An edited copy is the project's own skill again.
+func shippedSkill(name string, content []byte) bool {
+	shipped, err := assets.FS.ReadFile("skills/" + name + "/" + trust.SkillFileName)
+	return err == nil && bytes.Equal(shipped, content)
 }

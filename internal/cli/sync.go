@@ -1555,11 +1555,17 @@ func (s componentSyncStep) Run() error {
 			return nil
 		}
 		for _, adapter := range adapters {
-			res, err := skills.Inject(componentInjectionDirScoped(s.homeDir, s.workspaceDir, s.scope, adapter), adapter, skillIDs)
+			targetDir := componentInjectionDirScoped(s.homeDir, s.workspaceDir, s.scope, adapter)
+			res, err := skills.Inject(targetDir, adapter, skillIDs)
 			if err != nil {
 				return fmt.Errorf("sync skills for %q: %w", adapter.Agent(), err)
 			}
 			s.countChanged(boolToInt(res.Changed), res.Files...)
+			hook, err := installTrustStopHook(s.homeDir, targetDir, adapter, skillIDs)
+			if err != nil {
+				return fmt.Errorf("sync the trust stop hook for %q: %w", adapter.Agent(), err)
+			}
+			s.countChanged(boolToInt(hook.Changed), hook.Files...)
 		}
 		return nil
 

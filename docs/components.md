@@ -164,7 +164,7 @@ Of these, `go-testing`, `skill-creator`, `skill-improver`, `skill-registry`, `ch
 | Trust Feedback Loop | `trust-feedback-loop` | Prove a feature by driving the running app like a user, on any stack |
 | Trust Feature Map | `trust-feature-map` | Write and keep current the feature map `trust check` validates |
 
-No preset installs them; select them for projects that use `gentle-ai trust` with `--skills trust-loop,trust-feedback-loop,trust-feature-map`. They go to every agent with a skills folder (Pi and Conductor have none).
+No preset installs them; select them for projects that use `gentle-ai trust` with `--skills trust-loop,trust-feedback-loop,trust-feature-map`. They go to every agent with a skills folder (Pi and Conductor have none). With `trust-loop`, Claude Code and Codex also get the `gentle-ai trust stop-hook` Stop hook, which keeps the agent working while `trust check` fails; the other agents have no Stop hook that can block, so there the loop rests on the `trust-loop` skill alone, and Pi and Conductor get neither (run `gentle-ai trust check` in their sessions yourself, or deliver through CI with `gentle-ai trust ci init`).
 
 ### Coding Skills (separate repository)
 

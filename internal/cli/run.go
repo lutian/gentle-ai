@@ -3589,6 +3589,9 @@ func (s componentApplyStep) Run() error {
 			if _, err := skills.Inject(targetDir, adapter, skillIDs); err != nil {
 				return fmt.Errorf("inject skills for %q: %w", adapter.Agent(), err)
 			}
+			if _, err := installTrustStopHook(s.homeDir, targetDir, adapter, skillIDs); err != nil {
+				return fmt.Errorf("install the trust stop hook for %q: %w", adapter.Agent(), err)
+			}
 		}
 		return nil
 	case model.ComponentGGA:

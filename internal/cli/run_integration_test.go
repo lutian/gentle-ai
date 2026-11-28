@@ -2962,4 +2962,21 @@ func TestRunInstallInstallsTheTrustSkillsWhenSelected(t *testing.T) {
 		}
 	}
 	assertFileContains(t, filepath.Join(home, ".claude", "skills", "trust-loop", "SKILL.md"), "gentle-ai trust check")
+	assertFileContains(t, filepath.Join(home, ".claude", "settings.json"), "gentle-ai trust stop-hook --agent claude-code")
+}
+
+func TestRunInstallAddsTheTrustStopHookOnlyWithTheTrustLoopSkill(t *testing.T) {
+	home := t.TempDir()
+	restoreHome, restoreCommand, restoreLookPath := osUserHomeDir, runCommand, cmdLookPath
+	t.Cleanup(func() { osUserHomeDir, runCommand, cmdLookPath = restoreHome, restoreCommand, restoreLookPath })
+	osUserHomeDir = func() (string, error) { return home, nil }
+	runCommand = func(string, ...string) error { return nil }
+	cmdLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }
+
+	if _, err := RunInstall([]string{"--agent", "claude-code", "--preset", "custom", "--component", "skills", "--skills", "trust-feature-map"}, system.DetectionResult{}); err != nil {
+		t.Fatalf("RunInstall() error = %v", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json")); err == nil && strings.Contains(string(body), "trust stop-hook") {
+		t.Fatalf("settings.json has the trust stop hook without trust-loop: %s", body)
+	}
 }
