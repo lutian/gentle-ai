@@ -55,6 +55,10 @@ type EvalRequest struct {
 	RecordDir        string
 	Model            string
 	CandidateTimeout time.Duration
+	// SkillTasks maps project-relative skill folders to the task file
+	// their eval runs (skill_evals), so a merge into an existing skill is
+	// also proven on the task that skill was made for.
+	SkillTasks map[string]string
 }
 
 // EvalReport is what RunEval found.
@@ -69,6 +73,9 @@ type EvalReport struct {
 	// MergeReason why the two do the same job.
 	MergedInto  string
 	MergeReason string
+	// OldTaskMissing is true when the skill a duplicate was merged into
+	// has no task in skill_evals, so only the new task proved the merge.
+	OldTaskMissing bool
 }
 
 // EvalRecord is the stored outcome for a skill; ContentHash ties a pass to
@@ -150,6 +157,22 @@ func writeEvalRecord(recordDir string, record EvalRecord) error {
 type EvalCriterion struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
+	// Task is the project-relative task file the criterion belongs to.
+	Task string `json:"task,omitempty"`
+}
+
+// evalTask is one task an eval proves the skill on, with its exam.
+type evalTask struct {
+	rel      string
+	body     []byte
+	criteria []EvalCriterion
+}
+
+func projectRel(root, p string) string {
+	if rel, err := filepath.Rel(root, p); err == nil && !strings.HasPrefix(rel, "..") {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(p)
 }
 
 type evalCandidate struct {
@@ -254,23 +277,61 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 			return EvalReport{Status: EvalNeedsDecision, Detail: detail}, writeEvalRecord(req.RecordDir, record(EvalNeedsDecision, 0, detail))
 		}
 	}
-	if len(examDoc.Criteria) == 0 {
+	tasks := []evalTask{{rel: projectRel(req.Root, req.Task), body: task}}
+	oldTaskMissing := false
+	if merge.into != "" {
+		old, found := req.SkillTasks[merge.into]
+		switch {
+		case !found:
+			oldTaskMissing = true
+		case filepath.Clean(old) != filepath.Clean(req.Task):
+			body, err := os.ReadFile(old)
+			if err != nil {
+				return EvalReport{}, fmt.Errorf("read the task of %s: %w", merge.into, err)
+			}
+			tasks = append(tasks, evalTask{rel: projectRel(req.Root, old), body: body})
+		}
+	}
+	for _, c := range examDoc.Criteria {
+		for k := range tasks {
+			if c.Task == tasks[k].rel || (c.Task == "" && k == 0) {
+				tasks[k].criteria = append(tasks[k].criteria, c)
+			}
+		}
+	}
+	for k := range tasks {
+		if len(tasks[k].criteria) > 0 {
+			continue
+		}
 		exam := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: "ROLE: exam\n" +
 			"You write the exam for a skill eval. Read the task and the skill below and write the acceptance criteria an independent judge can check from a candidate's final message and diff alone. Each criterion is one observable outcome.\n" +
-			"Reply with only JSON: {\"criteria\": [{\"id\": \"C1\", \"text\": \"...\"}]}\n\n## Task\n\n" + string(task) + "\n## Skill " + targetName + "\n\n" + string(current)})
+			"Reply with only JSON: {\"criteria\": [{\"id\": \"C1\", \"text\": \"...\"}]}\n\n## Task\n\n" + string(tasks[k].body) + "\n## Skill " + targetName + "\n\n" + string(current)})
 		switch exam.Status {
 		case AgentLimited:
 			return pause(exam.Reason, 0)
 		case AgentFailed:
 			return EvalReport{}, fmt.Errorf("the exam could not be written: %s", exam.Reason)
 		}
-		if err := json.Unmarshal([]byte(extractJSON(exam.Output)), &examDoc); err != nil || len(examDoc.Criteria) == 0 {
+		var written struct {
+			Criteria []EvalCriterion `json:"criteria"`
+		}
+		if err := json.Unmarshal([]byte(extractJSON(exam.Output)), &written); err != nil || len(written.Criteria) == 0 {
 			return EvalReport{}, fmt.Errorf("the exam has no criteria: %s", firstLine(exam.Output))
+		}
+		for _, c := range written.Criteria {
+			c.Task = tasks[k].rel
+			tasks[k].criteria = append(tasks[k].criteria, c)
+			examDoc.Criteria = append(examDoc.Criteria, c)
 		}
 	}
 	var criteria strings.Builder
-	for _, c := range examDoc.Criteria {
-		fmt.Fprintf(&criteria, "- %s: %s\n", c.ID, c.Text)
+	for _, t := range tasks {
+		if len(tasks) > 1 {
+			fmt.Fprintf(&criteria, "Task %s:\n", t.rel)
+		}
+		for _, c := range t.criteria {
+			fmt.Fprintf(&criteria, "- %s: %s\n", c.ID, c.Text)
+		}
 	}
 
 	// Candidate worktrees live outside the repository: Claude Code refuses
@@ -282,9 +343,13 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 	defer os.RemoveAll(runDir)
 	var failures []string
 	for iteration := start; iteration <= req.Iterations; iteration++ {
-		candidates, err := runEvalCandidates(ctx, target, targetName, current, string(task), filepath.Join(runDir, fmt.Sprintf("iteration-%d", iteration)), agents)
-		if err != nil {
-			return EvalReport{}, err
+		runs := make([][]evalCandidate, len(tasks))
+		for k, t := range tasks {
+			candidates, err := runEvalCandidates(ctx, target, targetName, current, string(t.body), filepath.Join(runDir, fmt.Sprintf("iteration-%d", iteration), fmt.Sprintf("task-%d", k+1)), agents)
+			if err != nil {
+				return EvalReport{}, err
+			}
+			runs[k] = candidates
 		}
 		// A stop by the caller is not an outcome: candidates it cancelled
 		// must not count as failures, and the stored record stays as it was.
@@ -293,26 +358,39 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		}
 		// A usage limit pauses the whole eval even when another candidate
 		// failed, so no paid work is thrown away as an error.
-		for _, c := range candidates {
-			if c.result.Status == AgentLimited {
-				return pause(c.result.Reason, iteration)
+		for _, candidates := range runs {
+			for _, c := range candidates {
+				if c.result.Status == AgentLimited {
+					return pause(c.result.Reason, iteration)
+				}
 			}
 		}
 		failures = nil
-		var ran []int
-		var judgePrompt strings.Builder
-		judgePrompt.WriteString("ROLE: judge\nYou judge a skill eval. For each candidate, decide for every criterion whether its final message and diff show the outcome. Judge only what is shown.\n" +
-			"Reply with only JSON: {\"candidates\": [{\"candidate\": 1, \"criteria\": [{\"id\": \"C1\", \"pass\": true, \"why\": \"...\"}]}]}\n\n## Criteria\n\n")
-		judgePrompt.WriteString(criteria.String())
-		for i, c := range candidates {
-			if c.result.Status == AgentFailed {
-				failures = append(failures, fmt.Sprintf("Candidate %d could not run: %s", i+1, c.result.Reason))
+		for k, t := range tasks {
+			label := ""
+			if len(tasks) > 1 {
+				label = "Task " + t.rel + ", "
+			}
+			var taskCriteria strings.Builder
+			for _, c := range t.criteria {
+				fmt.Fprintf(&taskCriteria, "- %s: %s\n", c.ID, c.Text)
+			}
+			var ran []int
+			var judgePrompt strings.Builder
+			judgePrompt.WriteString("ROLE: judge\nYou judge a skill eval. For each candidate, decide for every criterion whether its final message and diff show the outcome. Judge only what is shown.\n" +
+				"Reply with only JSON: {\"candidates\": [{\"candidate\": 1, \"criteria\": [{\"id\": \"C1\", \"pass\": true, \"why\": \"...\"}]}]}\n\n## Task " + t.rel + "\n\n" + string(t.body) + "\n## Criteria\n\n")
+			judgePrompt.WriteString(taskCriteria.String())
+			for i, c := range runs[k] {
+				if c.result.Status == AgentFailed {
+					failures = append(failures, fmt.Sprintf("%sCandidate %d could not run: %s", label, i+1, c.result.Reason))
+					continue
+				}
+				ran = append(ran, i+1)
+				fmt.Fprintf(&judgePrompt, "\n## Candidate %d\n\nFinal message:\n%s\n\nDiff:\n```diff\n%s\n```\n", i+1, c.result.Output, c.diff)
+			}
+			if len(ran) == 0 {
 				continue
 			}
-			ran = append(ran, i+1)
-			fmt.Fprintf(&judgePrompt, "\n## Candidate %d\n\nFinal message:\n%s\n\nDiff:\n```diff\n%s\n```\n", i+1, c.result.Output, c.diff)
-		}
-		if len(ran) > 0 {
 			judged := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: judgePrompt.String()})
 			switch judged.Status {
 			case AgentLimited:
@@ -327,7 +405,9 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 			if err := json.Unmarshal([]byte(extractJSON(judged.Output)), &v); err != nil || len(v.Candidates) == 0 {
 				return EvalReport{}, fmt.Errorf("the judge did not return a verdict: %s", firstLine(judged.Output))
 			}
-			failures = append(failures, evalFailures(v, examDoc.Criteria, ran)...)
+			for _, f := range evalFailures(v, t.criteria, ran) {
+				failures = append(failures, label+f)
+			}
 		}
 		if len(failures) == 0 {
 			if revised {
@@ -335,7 +415,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 					return EvalReport{}, fmt.Errorf("write the passing revision of the skill: %w", err)
 				}
 			}
-			report := EvalReport{Status: EvalPassed, Iterations: iteration, Revised: revised, MergedInto: merge.into, MergeReason: merge.why}
+			report := EvalReport{Status: EvalPassed, Iterations: iteration, Revised: revised, MergedInto: merge.into, MergeReason: merge.why, OldTaskMissing: oldTaskMissing}
 			if err := writeEvalRecord(req.RecordDir, EvalRecord{Skill: targetName, ContentHash: SkillContentHash(current), Status: EvalPassed, Iterations: iteration}); err != nil {
 				return EvalReport{}, err
 			}
@@ -372,7 +452,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		current, revised = []byte(next), true
 	}
 	detail := strings.Join(failures, "\n")
-	report := EvalReport{Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail, MergedInto: merge.into, MergeReason: merge.why}
+	report := EvalReport{Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail, MergedInto: merge.into, MergeReason: merge.why, OldTaskMissing: oldTaskMissing}
 	return report, writeEvalRecord(req.RecordDir, record(EvalNeedsDecision, req.Iterations, detail))
 }
 

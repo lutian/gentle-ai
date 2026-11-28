@@ -91,13 +91,21 @@ func runTrustEval(args []string, stdout io.Writer) error {
 	if _, err := os.Stat(inRoot(opts.task)); err != nil {
 		return fmt.Errorf("trust eval: task %s cannot be read: %v; write the task the candidates do and rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", opts.task, err, root, opts.skill, opts.task)
 	}
+	cfg, _, err := trust.Load(root)
+	if err != nil {
+		return err
+	}
+	skillTasks := map[string]string{}
+	for _, e := range cfg.SkillEvals {
+		skillTasks[path.Clean(e.Skill)] = inRoot(e.Task)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	name := filepath.Base(inRoot(opts.skill))
 	_, _ = fmt.Fprintf(stdout, "trust eval: %s with %s, up to %s\n", name, plural(opts.candidates, "candidate"), plural(opts.iterations, "iteration"))
 	report, err := trust.RunEval(ctx, trust.EvalRequest{
 		Root: root, Skill: inRoot(opts.skill), Task: inRoot(opts.task),
-		Candidates: opts.candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: opts.model,
+		Candidates: opts.candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: opts.model, SkillTasks: skillTasks,
 	}, trustAgents)
 	if err != nil {
 		return fmt.Errorf("trust eval: %w; rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", err, root, opts.skill, opts.task)
@@ -105,7 +113,14 @@ func runTrustEval(args []string, stdout io.Writer) error {
 	switch report.Status {
 	case trust.EvalPassed:
 		if report.MergedInto != "" {
-			_, _ = fmt.Fprintf(stdout, "trust eval: %s does the same job as %s (%s); merged into it, the merge passed in %s (%s) and %s was removed; review %s before you commit it\n", name, report.MergedInto, report.MergeReason, plural(report.Iterations, "iteration"), plural(opts.candidates, "candidate"), opts.skill, path.Join(report.MergedInto, trust.SkillFileName))
+			proven := ""
+			if old, found := cfg.SkillEvalFor(report.MergedInto); found && path.Clean(old.Task) != path.Clean(filepath.ToSlash(opts.task)) {
+				proven = fmt.Sprintf(" on %s and %s, the task of %s,", filepath.ToSlash(opts.task), old.Task, report.MergedInto)
+			}
+			_, _ = fmt.Fprintf(stdout, "trust eval: %s does the same job as %s (%s); merged into it, the merge passed in %s (%s)%s and %s was removed; review %s before you commit it\n", name, report.MergedInto, report.MergeReason, plural(report.Iterations, "iteration"), plural(opts.candidates, "candidate"), proven, opts.skill, path.Join(report.MergedInto, trust.SkillFileName))
+			if report.OldTaskMissing {
+				_, _ = fmt.Fprintf(stdout, "trust eval: %s has no skill_evals task in %s, so only %s proved the merge; add its task so a later merge also proves the bug it was made for\n", report.MergedInto, trust.ConfigRelPath, filepath.ToSlash(opts.task))
+			}
 			return nil
 		}
 		_, _ = fmt.Fprintf(stdout, "trust eval: %s passed in %s (%s)\n", name, plural(report.Iterations, "iteration"), plural(opts.candidates, "candidate"))
