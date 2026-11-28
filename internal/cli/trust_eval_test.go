@@ -133,16 +133,16 @@ func TestRunTrustEvalMergesADuplicateSkillIntoTheExistingOne(t *testing.T) {
 	}
 }
 
-func TestRunTrustEvalAsksToRenameASkillThatReusesAName(t *testing.T) {
+func TestRunTrustEvalRenamesASkillThatReusesAName(t *testing.T) {
 	root := evalProject(t)
 	writeProjectFile(t, root, "skills/fix-bugs-v2/SKILL.md", "---\nname: fix-bugs\n---\nDeploy.\n")
 	useAgents(t, &cliAgents{judgePass: true, dedupe: `{"duplicate_of": "", "why": "deploys"}`})
 
-	_, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs-v2", "--task", "evals/fix-bugs.md", "--candidates", "1")
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs-v2", "--task", "evals/fix-bugs.md", "--candidates", "1")
 
-	want := "trust eval: fix-bugs-v2 needs your decision: the skill name fix-bugs is already used by skills/fix-bugs, which does a different job; rename the new skill; then rerun 'gentle-ai trust eval --cwd " + root + " --skill skills/fix-bugs-v2 --task evals/fix-bugs.md'"
-	if err == nil || err.Error() != want {
-		t.Fatalf("err = %v\nwant %s", err, want)
+	want := "trust eval: the name fix-bugs is taken by another skill, so skills/fix-bugs-v2 is now named fix-bugs-v2"
+	if err != nil || !strings.Contains(out, want) || !strings.Contains(out, "trust eval: fix-bugs-v2 passed in 1 iteration") {
+		t.Fatalf("err = %v, output %s\nwant %s", err, out, want)
 	}
 }
 

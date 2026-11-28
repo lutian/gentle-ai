@@ -123,6 +123,10 @@ func runTrustEval(args []string, stdout io.Writer) error {
 			}
 			return nil
 		}
+		if report.RenamedFrom != "" {
+			newName, _ := trust.SkillName(filepath.Join(inRoot(opts.skill), trust.SkillFileName))
+			_, _ = fmt.Fprintf(stdout, "trust eval: the name %s is taken by another skill, so %s is now named %s\n", report.RenamedFrom, opts.skill, newName)
+		}
 		_, _ = fmt.Fprintf(stdout, "trust eval: %s passed in %s (%s)\n", name, plural(report.Iterations, "iteration"), plural(opts.candidates, "candidate"))
 		if report.Revised {
 			_, _ = fmt.Fprintf(stdout, "trust eval: the passing skill is a revision, written to %s; review the change before you commit it\n", filepath.Join(opts.skill, "SKILL.md"))
@@ -134,9 +138,6 @@ func runTrustEval(args []string, stdout io.Writer) error {
 		if report.MergedInto != "" {
 			_, _ = fmt.Fprintf(stdout, "%s\n", report.Detail)
 			return fmt.Errorf("trust eval: %s needs your decision: it does the same job as %s (%s), and their merge still failed after %s; both skills are unchanged; change them or the task and rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", name, report.MergedInto, report.MergeReason, plural(report.Iterations, "iteration"), root, opts.skill, opts.task)
-		}
-		if report.Iterations == 0 {
-			return fmt.Errorf("trust eval: %s needs your decision: %s; then rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", name, report.Detail, root, opts.skill, opts.task)
 		}
 		fallthrough
 	default:

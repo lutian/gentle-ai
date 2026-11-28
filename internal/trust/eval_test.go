@@ -451,16 +451,46 @@ func TestRunEvalSendsAReusedNameToTheSameAnalysis(t *testing.T) {
 	}
 }
 
-func TestRunEvalAsksToRenameASkillThatReusesANameForADifferentJob(t *testing.T) {
+func TestRunEvalRenamesASkillThatReusesANameForADifferentJob(t *testing.T) {
 	repo, _ := evalRepo(t)
-	skill := addNewSkill(t, repo, "skills/fix-bugs-v2", "---\nname: fix-bugs\n---\nDeploy.\n")
+	skill := addNewSkill(t, repo, "skills/fix-bugs-v2", "---\nname: fix-bugs\ndescription: Deploy.\n---\nDeploy.\n")
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }}
+	var seen []string
+	agents.candidate = func(_ int, run AgentRun) AgentResult {
+		content, _ := os.ReadFile(filepath.Join(run.Dir, ".claude", "skills", "fix-bugs-v2", "SKILL.md"))
+		seen = append(seen, string(content))
+		return AgentResult{}
+	}
+
+	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
+
+	if err != nil || report.Status != EvalPassed || report.RenamedFrom != "fix-bugs" {
+		t.Fatalf("report = %#v, err = %v", report, err)
+	}
+	want := "---\nname: fix-bugs-v2\ndescription: Deploy.\n---\nDeploy.\n"
+	if got := readSkill(t, repo, "skills/fix-bugs-v2"); got != want {
+		t.Fatalf("SKILL.md = %q, want %q", got, want)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("candidates = %d", len(seen))
+	}
+	for _, content := range seen {
+		if !strings.Contains(content, "name: fix-bugs-v2") {
+			t.Fatalf("a candidate used the old name: %q", content)
+		}
+	}
+}
+
+func TestRunEvalPicksAFreeNameWhenTheFolderNameIsTakenToo(t *testing.T) {
+	repo, _ := evalRepo(t)
+	addNewSkill(t, repo, "other/deploy", "---\nname: deploy\n---\nOther deploy.\n")
+	skill := addNewSkill(t, repo, "skills/deploy", "---\nname: fix-bugs\n---\nDeploy.\n")
 	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }}
 
 	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
 
-	want := "the skill name fix-bugs is already used by skills/fix-bugs, which does a different job; rename the new skill"
-	if err != nil || report.Status != EvalNeedsDecision || report.Detail != want || len(agents.prompts["exam"]) != 0 {
-		t.Fatalf("report = %#v, err = %v\nwant detail %q", report, err, want)
+	if err != nil || report.Status != EvalPassed || !strings.Contains(readSkill(t, repo, "skills/deploy"), "name: deploy-2\n") {
+		t.Fatalf("report = %#v, err = %v, skill %q", report, err, readSkill(t, repo, "skills/deploy"))
 	}
 }
 
@@ -669,23 +699,39 @@ func TestRunEvalMovesTheSupportingFilesOfAMergedSkill(t *testing.T) {
 	}
 }
 
-func TestRunEvalDoesNotMergeASkillWhoseFilesConflict(t *testing.T) {
+func TestRunEvalRenamesAConflictingFileOfAMergedSkill(t *testing.T) {
 	repo, _ := evalRepo(t)
-	skill := addNewSkill(t, repo, "skills/test-first", "---\nname: test-first\n---\nx\n")
-	for dir, content := range map[string]string{skill: "new\n", filepath.Join(repo, "skills", "fix-bugs"): "old\n"} {
+	skill := addNewSkill(t, repo, "skills/test-first", "---\nname: test-first\n---\nRead notes.md.\n")
+	existing := filepath.Join(repo, "skills", "fix-bugs")
+	for dir, content := range map[string]string{skill: "new\n", existing: "old\n"} {
 		if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	agents := &scriptedAgents{merge: mergedSkill, dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "same job"}`}
+	var installed []string
+	agents := &scriptedAgents{judge: func(int) string { return verdict(2, true) }, merge: mergedSkill, dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "same job"}`}
+	agents.candidate = func(_ int, run AgentRun) AgentResult {
+		content, _ := os.ReadFile(filepath.Join(run.Dir, ".claude", "skills", "fix-bugs", "notes.test-first.md"))
+		installed = append(installed, string(content))
+		return AgentResult{}
+	}
 
 	report, err := RunEval(context.Background(), evalRequest(repo, skill), agents)
 
-	want := "the skill does the same job as skills/fix-bugs, but both have notes.md with different content; merge that file by hand into skills/fix-bugs, then rerun"
-	if err != nil || report.Status != EvalNeedsDecision || report.Detail != want || len(agents.prompts["merge"]) != 0 {
-		t.Fatalf("report = %#v, err = %v\nwant %q", report, err, want)
+	if err != nil || report.Status != EvalPassed {
+		t.Fatalf("report = %#v, err = %v", report, err)
 	}
-	if _, err := os.Stat(filepath.Join(skill, "notes.md")); err != nil {
-		t.Fatalf("the conflicting file was touched: %v", err)
+	if !strings.Contains(agents.prompts["merge"][0], "notes.md of the new skill is now notes.test-first.md") {
+		t.Fatalf("the merge agent was not told about the rename:\n%s", agents.prompts["merge"][0])
+	}
+	for _, content := range installed {
+		if content != "new\n" {
+			t.Fatalf("candidates did not get the renamed file: %q", installed)
+		}
+	}
+	for rel, want := range map[string]string{"notes.md": "old\n", "notes.test-first.md": "new\n"} {
+		if got, _ := os.ReadFile(filepath.Join(existing, rel)); string(got) != want {
+			t.Fatalf("%s = %q, want %q", rel, got, want)
+		}
 	}
 }

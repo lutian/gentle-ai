@@ -85,13 +85,17 @@ type dedupeVerdict struct {
 	rel, name   string
 	duplicateOf string // the existing skill doing the same or a similar job
 	why         string
-	nameUsedBy  string // an existing skill with the same name, any job
-	limited     string // the usage limit stopped the check
+	nameUsedBy  string          // an existing skill with the same name, any job
+	taken       map[string]bool // every other skill's name
+	limited     string          // the usage limit stopped the check
 }
 
 // evalMerge records that a duplicate is being merged into an existing skill.
 type evalMerge struct {
 	into, why, targetHash string
+	// renames maps the new skill's files the target also has to the
+	// names they get in the target.
+	renames map[string]string
 }
 
 // dedupeSkill compares a new skill with the project's other skills. Skills
@@ -121,8 +125,10 @@ func dedupeSkill(ctx context.Context, req EvalRequest, content []byte, agents Ag
 		"Reply with only JSON: {\"duplicate_of\": \"<existing skill folder, or empty>\", \"why\": \"...\"}\n\n")
 	fmt.Fprintf(&prompt, "## New skill %s\n\nDescription: %s\n\n%s\n", verdict.rel, description, content)
 	known := map[string]bool{}
+	verdict.taken = map[string]bool{}
 	for _, other := range others {
 		known[other.dir] = true
+		verdict.taken[other.name] = true
 		if other.name == name {
 			verdict.nameUsedBy = other.dir
 			fmt.Fprintf(&prompt, "\nNote: %s already uses the name %s.\n", other.dir, name)
@@ -171,14 +177,18 @@ func dedupeSkill(ctx context.Context, req EvalRequest, content []byte, agents Ag
 
 // mergeSkills has the coordinator fold the new skill into the existing one
 // it duplicates, keeping the existing skill's name.
-func mergeSkills(ctx context.Context, req EvalRequest, verdict dedupeVerdict, existing, added []byte, agents AgentRunner) (merged []byte, limited string, err error) {
+func mergeSkills(ctx context.Context, req EvalRequest, verdict dedupeVerdict, existing, added []byte, renames map[string]string, agents AgentRunner) (merged []byte, limited string, err error) {
+	var moved strings.Builder
+	for _, old := range sortedKeys(renames) {
+		fmt.Fprintf(&moved, "The file %s of the new skill is now %s, since %s has its own %s with other content; point the merged rules at the right one.\n", old, renames[old], verdict.duplicateOf, old)
+	}
 	existingName, _ := skillFrontmatter(existing)
 	if existingName == "" {
 		existingName = path.Base(verdict.duplicateOf)
 	}
 	result := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: "ROLE: merge\n" +
 		"The new skill below does the same or a similar job as the existing skill " + verdict.duplicateOf + " (" + verdict.why + "). Each skill exists to stop a bug from repeating, so only one may stay: merge every rule of the new skill into the existing one, keep the name " + existingName + " and its frontmatter, and drop repetition.\n" +
-		"Reply with only the full merged SKILL.md.\n\n## Existing skill " + verdict.duplicateOf + "\n\n" + string(existing) + "\n## New skill " + verdict.rel + "\n\n" + string(added)})
+		moved.String() + "Reply with only the full merged SKILL.md.\n\n## Existing skill " + verdict.duplicateOf + "\n\n" + string(existing) + "\n## New skill " + verdict.rel + "\n\n" + string(added)})
 	switch result.Status {
 	case AgentLimited:
 		return nil, result.Reason, nil
@@ -219,35 +229,52 @@ func supportingFiles(dir string) ([]string, error) {
 	return files, err
 }
 
-// mergeConflict returns the first supporting file both skills have with
-// different content, which a merge cannot fold together on its own.
-func mergeConflict(from, into string) (string, error) {
+// mergeRenames maps each supporting file of from that into already has with
+// different content to a free name tagged with the new skill's name, so a
+// merge never overwrites the existing skill's file and never stops for it.
+func mergeRenames(from, into, newName string) (map[string]string, error) {
 	files, err := supportingFiles(from)
 	if err != nil {
-		return "", fmt.Errorf("list the files of %s: %w", from, err)
+		return nil, fmt.Errorf("list the files of %s: %w", from, err)
 	}
+	renames := map[string]string{}
 	for _, rel := range files {
 		theirs, err := os.ReadFile(filepath.Join(into, rel))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return "", fmt.Errorf("read %s: %w", filepath.Join(into, rel), err)
+			return nil, fmt.Errorf("read %s: %w", filepath.Join(into, rel), err)
 		}
 		ours, err := os.ReadFile(filepath.Join(from, rel))
 		if err != nil {
-			return "", fmt.Errorf("read %s: %w", filepath.Join(from, rel), err)
+			return nil, fmt.Errorf("read %s: %w", filepath.Join(from, rel), err)
 		}
-		if !bytes.Equal(ours, theirs) {
-			return filepath.ToSlash(rel), nil
+		if bytes.Equal(ours, theirs) {
+			continue
+		}
+		ext := filepath.Ext(rel)
+		stem := strings.TrimSuffix(rel, ext)
+		for n := 1; ; n++ {
+			candidate := stem + "." + newName + ext
+			if n > 1 {
+				candidate = fmt.Sprintf("%s.%s-%d%s", stem, newName, n, ext)
+			}
+			if _, err := os.Stat(filepath.Join(into, candidate)); errors.Is(err, os.ErrNotExist) {
+				if _, err := os.Stat(filepath.Join(from, candidate)); errors.Is(err, os.ErrNotExist) {
+					renames[rel] = candidate
+					break
+				}
+			}
 		}
 	}
-	return "", nil
+	return renames, nil
 }
 
 // copySupportingFiles copies the supporting files of from into into, with
-// their modes, so the merged skill keeps every file its rules point to.
-func copySupportingFiles(from, into string) error {
+// their modes and under their renamed paths, so the merged skill keeps
+// every file its rules point to.
+func copySupportingFiles(from, into string, renames map[string]string) error {
 	files, err := supportingFiles(from)
 	if err != nil {
 		return err
@@ -261,12 +288,63 @@ func copySupportingFiles(from, into string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(into, rel)), 0o755); err != nil {
+		dest := rel
+		if renamed, ok := renames[rel]; ok {
+			dest = renamed
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(into, dest)), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(into, rel), content, info.Mode().Perm()); err != nil {
+		if err := os.WriteFile(filepath.Join(into, dest), content, info.Mode().Perm()); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// freeSkillName picks a name for a new skill whose name another skill
+// already uses: its folder name, or that name with the first free suffix.
+func freeSkillName(folder string, taken map[string]bool) string {
+	if !taken[folder] {
+		return folder
+	}
+	for n := 2; ; n++ {
+		if name := fmt.Sprintf("%s-%d", folder, n); !taken[name] {
+			return name
+		}
+	}
+}
+
+// setSkillName rewrites the name in a SKILL.md frontmatter.
+func setSkillName(content []byte, name string) []byte {
+	lines := strings.SplitAfter(string(content), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return content
+	}
+	for i := 1; i < len(lines) && strings.TrimSpace(lines[i]) != "---"; i++ {
+		if key, _, found := strings.Cut(lines[i], ":"); found && strings.TrimSpace(key) == "name" {
+			lines[i] = "name: " + name + "\n"
+			return []byte(strings.Join(lines, ""))
+		}
+	}
+	return content
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// SkillName reads the name in a SKILL.md frontmatter.
+func SkillName(file string) (string, error) {
+	content, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	name, _ := skillFrontmatter(content)
+	return name, nil
 }

@@ -98,8 +98,8 @@ COMMANDS
             decision. A new skill is first compared with the project's other
             skills: one doing the same or a similar job is merged into the
             existing skill, the merge is proven, and the new folder is
-            removed. Candidates run Bash as your user: evaluate only skills
-            you trust
+            removed; a taken name gets a free one. Candidates run Bash as
+            your user: evaluate only skills you trust
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
