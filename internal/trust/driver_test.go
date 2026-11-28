@@ -200,3 +200,16 @@ func TestConfigWeakeningReportsARemovedOrChangedDependency(t *testing.T) {
 		t.Fatalf("unchanged: %#v", got)
 	}
 }
+
+func TestConfigWeakeningCountsAnyDependencyEditAsAChange(t *testing.T) {
+	pg := Dependency{Name: "pg", Port: "P", Image: "postgres:16.4", ContainerPort: 5432}
+	base := Config{Version: 1, Enabled: true, Environment: Environment{Dependencies: []Dependency{pg}}}
+	stronger := pg
+	stronger.Healthcheck = []string{"pg_isready"}
+	current := base
+	current.Environment = Environment{Dependencies: []Dependency{stronger}}
+
+	if got := ConfigWeakening(base, current); len(got) != 1 || got[0].Message != "dependency pg changed" {
+		t.Fatalf("weakening = %#v; any edit to what the drivers run against is reviewed, like a driver edit", got)
+	}
+}

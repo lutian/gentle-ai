@@ -91,8 +91,10 @@ COMMANDS
             criterion, and the coordinator revises the skill, for up to 3
             iterations (--iterations). Passes only when every candidate meets
             every criterion; a passing revision is written back to SKILL.md.
-            Runs claude headless (--model); a usage limit pauses the eval,
-            and a skill that still fails needs your decision
+            Runs claude headless (--model); a usage limit pauses the eval
+            (rerun to resume), and a skill that still fails needs your
+            decision. Candidates run Bash as your user: evaluate only skills
+            you trust
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)

@@ -29,6 +29,10 @@ const (
 	EvalPaused EvalStatus = "paused"
 )
 
+// EvalRecordsRelPath is where eval records live, committed with the project
+// so the check can run in CI as well as on the developer's machine.
+const EvalRecordsRelPath = ".gentle-ai/evals"
+
 // MaxEvalAgents and MaxEvalIterations are the limits the user set for evals.
 const (
 	MaxEvalAgents     = 3
@@ -46,8 +50,9 @@ type EvalRequest struct {
 	Task       string
 	Candidates int
 	Iterations int
-	// StateDir is gentle-trust's state folder under the git directory.
-	StateDir         string
+	// RecordDir is where the outcome is stored, normally
+	// <project>/.gentle-ai/evals so it is committed with the skill.
+	RecordDir        string
 	Model            string
 	CandidateTimeout time.Duration
 }
@@ -72,6 +77,11 @@ type EvalRecord struct {
 	Iterations  int        `json:"iterations"`
 	Detail      string     `json:"detail,omitempty"`
 	At          string     `json:"at"`
+	// A paused eval keeps its exam, the revision under test and the
+	// iteration to rerun, so the next run resumes instead of paying again.
+	Exam            []EvalCriterion `json:"exam,omitempty"`
+	Revision        string          `json:"revision,omitempty"`
+	ResumeIteration int             `json:"resume_iteration,omitempty"`
 }
 
 // SkillContentHash identifies one version of a SKILL.md.
@@ -80,13 +90,13 @@ func SkillContentHash(content []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func evalRecordPath(stateDir, skill string) string {
-	return filepath.Join(stateDir, "evals", skill+".json")
+func evalRecordPath(recordDir, skill string) string {
+	return filepath.Join(recordDir, skill+".json")
 }
 
 // ReadEvalRecord returns the stored outcome of the skill's latest eval.
-func ReadEvalRecord(stateDir, skill string) (EvalRecord, bool, error) {
-	content, err := os.ReadFile(evalRecordPath(stateDir, skill))
+func ReadEvalRecord(recordDir, skill string) (EvalRecord, bool, error) {
+	content, err := os.ReadFile(evalRecordPath(recordDir, skill))
 	if errors.Is(err, fs.ErrNotExist) {
 		return EvalRecord{}, false, nil
 	}
@@ -100,14 +110,14 @@ func ReadEvalRecord(stateDir, skill string) (EvalRecord, bool, error) {
 	return record, true, nil
 }
 
-func writeEvalRecord(stateDir string, record EvalRecord) error {
+func writeEvalRecord(recordDir string, record EvalRecord) error {
 	record.Schema = "gentle-ai.trust-eval/v1"
 	record.At = time.Now().UTC().Format(time.RFC3339)
 	encoded, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
-	target := evalRecordPath(stateDir, record.Skill)
+	target := evalRecordPath(recordDir, record.Skill)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
@@ -118,7 +128,8 @@ func writeEvalRecord(stateDir string, record EvalRecord) error {
 	return os.Rename(tmp, target)
 }
 
-type evalCriterion struct {
+// EvalCriterion is one acceptance criterion of an eval's exam.
+type EvalCriterion struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
 }
@@ -126,7 +137,6 @@ type evalCriterion struct {
 type evalCandidate struct {
 	result AgentResult
 	diff   string
-	err    error
 }
 
 type evalVerdict struct {
@@ -145,7 +155,7 @@ type evalVerdict struct {
 // until it passes or the iterations run out.
 func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalReport, error) {
 	if req.Candidates < 1 || req.Candidates > MaxEvalAgents || req.Iterations < 1 || req.Iterations > MaxEvalIterations {
-		return EvalReport{}, fmt.Errorf("candidates and iterations must each be between 1 and 3, got %d and %d", req.Candidates, req.Iterations)
+		return EvalReport{}, fmt.Errorf("candidates must be between 1 and %d and iterations between 1 and %d, got %d and %d", MaxEvalAgents, MaxEvalIterations, req.Candidates, req.Iterations)
 	}
 	name := filepath.Base(req.Skill)
 	skillFile := filepath.Join(req.Skill, "SKILL.md")
@@ -160,25 +170,38 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 	if req.CandidateTimeout == 0 {
 		req.CandidateTimeout = 30 * time.Minute
 	}
-	pause := func(reason string, iterations int) (EvalReport, error) {
-		report := EvalReport{Status: EvalPaused, Iterations: iterations, Detail: reason}
-		return report, writeEvalRecord(req.StateDir, EvalRecord{Skill: name, ContentHash: SkillContentHash(original), Status: EvalPaused, Iterations: iterations, Detail: reason})
+	hash := SkillContentHash(original)
+	var examDoc struct {
+		Criteria []EvalCriterion `json:"criteria"`
+	}
+	current, revised, start := original, false, 1
+	if previous, found, err := ReadEvalRecord(req.RecordDir, name); err == nil && found && previous.Status == EvalPaused && previous.ContentHash == hash && len(previous.Exam) > 0 {
+		examDoc.Criteria, start = previous.Exam, previous.ResumeIteration
+		if previous.Revision != "" {
+			current, revised = []byte(previous.Revision), true
+		}
+	}
+	pause := func(reason string, iteration int) (EvalReport, error) {
+		record := EvalRecord{Skill: name, ContentHash: hash, Status: EvalPaused, Iterations: iteration, Detail: reason, Exam: examDoc.Criteria, ResumeIteration: max(iteration, 1)}
+		if revised {
+			record.Revision = string(current)
+		}
+		return EvalReport{Status: EvalPaused, Iterations: iteration, Detail: reason}, writeEvalRecord(req.RecordDir, record)
 	}
 
-	exam := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: "ROLE: exam\n" +
-		"You write the exam for a skill eval. Read the task and the skill below and write the acceptance criteria an independent judge can check from a candidate's final message and diff alone. Each criterion is one observable outcome.\n" +
-		"Reply with only JSON: {\"criteria\": [{\"id\": \"C1\", \"text\": \"...\"}]}\n\n## Task\n\n" + string(task) + "\n## Skill " + name + "\n\n" + string(original)})
-	switch exam.Status {
-	case AgentLimited:
-		return pause(exam.Reason, 0)
-	case AgentFailed:
-		return EvalReport{}, fmt.Errorf("the exam could not be written: %s", exam.Reason)
-	}
-	var examDoc struct {
-		Criteria []evalCriterion `json:"criteria"`
-	}
-	if err := json.Unmarshal([]byte(extractJSON(exam.Output)), &examDoc); err != nil || len(examDoc.Criteria) == 0 {
-		return EvalReport{}, fmt.Errorf("the exam has no criteria: %s", firstLine(exam.Output))
+	if len(examDoc.Criteria) == 0 {
+		exam := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: "ROLE: exam\n" +
+			"You write the exam for a skill eval. Read the task and the skill below and write the acceptance criteria an independent judge can check from a candidate's final message and diff alone. Each criterion is one observable outcome.\n" +
+			"Reply with only JSON: {\"criteria\": [{\"id\": \"C1\", \"text\": \"...\"}]}\n\n## Task\n\n" + string(task) + "\n## Skill " + name + "\n\n" + string(original)})
+		switch exam.Status {
+		case AgentLimited:
+			return pause(exam.Reason, 0)
+		case AgentFailed:
+			return EvalReport{}, fmt.Errorf("the exam could not be written: %s", exam.Reason)
+		}
+		if err := json.Unmarshal([]byte(extractJSON(exam.Output)), &examDoc); err != nil || len(examDoc.Criteria) == 0 {
+			return EvalReport{}, fmt.Errorf("the exam has no criteria: %s", firstLine(exam.Output))
+		}
 	}
 	var criteria strings.Builder
 	for _, c := range examDoc.Criteria {
@@ -192,38 +215,47 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		return EvalReport{}, fmt.Errorf("create the candidates' folder: %w", err)
 	}
 	defer os.RemoveAll(runDir)
-	current := original
-	revised := false
 	var failures []string
-	for iteration := 1; iteration <= req.Iterations; iteration++ {
+	for iteration := start; iteration <= req.Iterations; iteration++ {
 		candidates, err := runEvalCandidates(ctx, req, name, current, string(task), filepath.Join(runDir, fmt.Sprintf("iteration-%d", iteration)), agents)
 		if err != nil {
 			return EvalReport{}, err
 		}
+		// A usage limit pauses the whole eval even when another candidate
+		// failed, so no paid work is thrown away as an error.
 		for _, c := range candidates {
 			if c.result.Status == AgentLimited {
 				return pause(c.result.Reason, iteration)
 			}
 		}
+		failures = nil
+		var ran []int
 		var judgePrompt strings.Builder
 		judgePrompt.WriteString("ROLE: judge\nYou judge a skill eval. For each candidate, decide for every criterion whether its final message and diff show the outcome. Judge only what is shown.\n" +
 			"Reply with only JSON: {\"candidates\": [{\"candidate\": 1, \"criteria\": [{\"id\": \"C1\", \"pass\": true, \"why\": \"...\"}]}]}\n\n## Criteria\n\n")
 		judgePrompt.WriteString(criteria.String())
 		for i, c := range candidates {
+			if c.result.Status == AgentFailed {
+				failures = append(failures, fmt.Sprintf("Candidate %d could not run: %s", i+1, c.result.Reason))
+				continue
+			}
+			ran = append(ran, i+1)
 			fmt.Fprintf(&judgePrompt, "\n## Candidate %d\n\nFinal message:\n%s\n\nDiff:\n```diff\n%s\n```\n", i+1, c.result.Output, c.diff)
 		}
-		judged := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: judgePrompt.String()})
-		switch judged.Status {
-		case AgentLimited:
-			return pause(judged.Reason, iteration)
-		case AgentFailed:
-			return EvalReport{}, fmt.Errorf("the judge could not run: %s", judged.Reason)
+		if len(ran) > 0 {
+			judged := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: judgePrompt.String()})
+			switch judged.Status {
+			case AgentLimited:
+				return pause(judged.Reason, iteration)
+			case AgentFailed:
+				return EvalReport{}, fmt.Errorf("the judge could not run: %s", judged.Reason)
+			}
+			var v evalVerdict
+			if err := json.Unmarshal([]byte(extractJSON(judged.Output)), &v); err != nil || len(v.Candidates) == 0 {
+				return EvalReport{}, fmt.Errorf("the judge did not return a verdict: %s", firstLine(judged.Output))
+			}
+			failures = append(failures, evalFailures(v, examDoc.Criteria, ran)...)
 		}
-		var v evalVerdict
-		if err := json.Unmarshal([]byte(extractJSON(judged.Output)), &v); err != nil || len(v.Candidates) == 0 {
-			return EvalReport{}, fmt.Errorf("the judge did not return a verdict: %s", firstLine(judged.Output))
-		}
-		failures = evalFailures(v, examDoc.Criteria, len(candidates))
 		if len(failures) == 0 {
 			if revised {
 				if err := os.WriteFile(skillFile, current, 0o644); err != nil {
@@ -231,7 +263,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 				}
 			}
 			report := EvalReport{Status: EvalPassed, Iterations: iteration, Revised: revised}
-			return report, writeEvalRecord(req.StateDir, EvalRecord{Skill: name, ContentHash: SkillContentHash(current), Status: EvalPassed, Iterations: iteration})
+			return report, writeEvalRecord(req.RecordDir, EvalRecord{Skill: name, ContentHash: SkillContentHash(current), Status: EvalPassed, Iterations: iteration})
 		}
 		if iteration == req.Iterations {
 			break
@@ -253,11 +285,12 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 	}
 	detail := strings.Join(failures, "\n")
 	report := EvalReport{Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail}
-	return report, writeEvalRecord(req.StateDir, EvalRecord{Skill: name, ContentHash: SkillContentHash(original), Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail})
+	return report, writeEvalRecord(req.RecordDir, EvalRecord{Skill: name, ContentHash: hash, Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail})
 }
 
 func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill []byte, task, dir string, agents AgentRunner) ([]evalCandidate, error) {
 	dirs := make([]string, req.Candidates)
+	bases := make([]string, req.Candidates)
 	defer func() {
 		for _, d := range dirs {
 			if d != "" {
@@ -274,6 +307,11 @@ func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill 
 			return nil, err
 		}
 		dirs[i] = wt
+		base, err := exec.CommandContext(ctx, "git", "-C", wt, "rev-parse", "HEAD").Output()
+		if err != nil {
+			return nil, fmt.Errorf("read the start commit of %s: %w", wt, err)
+		}
+		bases[i] = strings.TrimSpace(string(base))
 		if err := installEvalSkill(req.Skill, name, skill, wt); err != nil {
 			return nil, err
 		}
@@ -290,10 +328,10 @@ func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill 
 	}
 	wg.Wait()
 	for i, wt := range dirs {
-		if results[i].result.Status == AgentFailed {
-			return nil, fmt.Errorf("candidate %d could not run: %s", i+1, results[i].result.Reason)
+		if results[i].result.Status != AgentDone {
+			continue
 		}
-		diff, err := worktreeDiff(ctx, wt)
+		diff, err := worktreeDiff(ctx, wt, bases[i])
 		if err != nil {
 			return nil, err
 		}
@@ -331,11 +369,13 @@ func installEvalSkill(source, name string, skill []byte, worktree string) error 
 
 const maxEvalDiff = 20000
 
-func worktreeDiff(ctx context.Context, wt string) (string, error) {
+// worktreeDiff shows everything a candidate changed since base, the commit
+// its worktree started at, so work it committed still shows.
+func worktreeDiff(ctx context.Context, wt, base string) (string, error) {
 	if out, err := exec.CommandContext(ctx, "git", "-C", wt, "add", "-A").CombinedOutput(); err != nil {
 		return "", fmt.Errorf("stage the work of %s: %v: %s", wt, err, strings.TrimSpace(string(out)))
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", wt, "diff", "--cached", "HEAD", "--", ".", ":(exclude).claude/skills").Output()
+	out, err := exec.CommandContext(ctx, "git", "-C", wt, "diff", "--cached", base, "--", ".", ":(exclude).claude/skills").Output()
 	if err != nil {
 		return "", fmt.Errorf("diff the work of %s: %v", wt, err)
 	}
@@ -346,7 +386,7 @@ func worktreeDiff(ctx context.Context, wt string) (string, error) {
 	return diff, nil
 }
 
-func evalFailures(v evalVerdict, criteria []evalCriterion, candidates int) []string {
+func evalFailures(v evalVerdict, criteria []EvalCriterion, ran []int) []string {
 	text := map[string]string{}
 	for _, c := range criteria {
 		text[c.ID] = c.Text
@@ -368,7 +408,7 @@ func evalFailures(v evalVerdict, criteria []evalCriterion, candidates int) []str
 			}
 		}
 	}
-	for i := 1; i <= candidates; i++ {
+	for _, i := range ran {
 		if !judged[i] {
 			failures = append(failures, fmt.Sprintf("Candidate %d — the judge did not score it", i))
 		}

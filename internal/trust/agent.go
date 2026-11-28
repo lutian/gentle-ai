@@ -63,11 +63,11 @@ func NewClaudeRunner() *ClaudeRunner {
 	return &ClaudeRunner{LookPath: exec.LookPath, Command: exec.CommandContext}
 }
 
-// usageLimitPattern matches the messages Claude Code prints when the
-// account is out of usage.
-// usageLimitPattern matches only Claude Code's own account-limit messages,
-// so a run that fails on some service's rate limit stays a failure.
-var usageLimitPattern = regexp.MustCompile(`(?i)\byou'?ve hit your [^.\n]*limit|claude (ai )?usage limit reached`)
+// usageLimitPattern matches Claude Code's own account-limit messages ("You've
+// hit your 5-hour limit", "5-hour limit reached ∙ resets 5am", "Opus weekly
+// limit reached", "Claude AI usage limit reached"), so the eval pauses on
+// them while a run that fails on some service's rate limit stays a failure.
+var usageLimitPattern = regexp.MustCompile(`(?i)\byou['’]?ve hit your [^.\n]*limit|\b(5-hour|weekly|daily|opus|sonnet|session)\b[^.\n]{0,20}\blimit reached|claude (ai )?usage limit reached`)
 
 // Run runs the prompt and classifies the outcome.
 func (r *ClaudeRunner) Run(ctx context.Context, run AgentRun) AgentResult {
@@ -146,8 +146,11 @@ func firstLine(s string) string {
 
 // AddWorktree checks out ref, detached, in a new worktree at dir.
 func AddWorktree(ctx context.Context, repo, dir, ref string) error {
-	if strings.HasPrefix(ref, "-") || strings.HasPrefix(dir, "-") {
+	if strings.HasPrefix(ref, "-") {
 		return fmt.Errorf("git worktree add: ref %s must not start with -", ref)
+	}
+	if strings.HasPrefix(dir, "-") {
+		return fmt.Errorf("git worktree add: folder %s must not start with -", dir)
 	}
 	if out, err := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "add", "--detach", "--quiet", dir, ref).CombinedOutput(); err != nil {
 		return fmt.Errorf("git worktree add %s: %v: %s", dir, err, strings.TrimSpace(string(out)))

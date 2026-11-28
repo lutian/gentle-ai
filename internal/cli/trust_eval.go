@@ -43,7 +43,11 @@ func parseTrustEvalOptions(args []string) (trustEvalOptions, bool) {
 			opts.model = value
 		case "--candidates", "--iterations":
 			n, err := strconv.Atoi(value)
-			if err != nil || n < 1 || n > 3 {
+			limit := trust.MaxEvalIterations
+			if args[i] == "--candidates" {
+				limit = trust.MaxEvalAgents
+			}
+			if err != nil || n < 1 || n > limit {
 				return opts, false
 			}
 			if args[i] == "--candidates" {
@@ -86,17 +90,13 @@ func runTrustEval(args []string, stdout io.Writer) error {
 	if _, err := os.Stat(inRoot(opts.task)); err != nil {
 		return fmt.Errorf("trust eval: task %s cannot be read: %v; write the task the candidates do and rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", opts.task, err, root, opts.skill, opts.task)
 	}
-	state, err := trustStateDir(root)
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	name := filepath.Base(inRoot(opts.skill))
 	_, _ = fmt.Fprintf(stdout, "trust eval: %s with %s, up to %s\n", name, plural(opts.candidates, "candidate"), plural(opts.iterations, "iteration"))
 	report, err := trust.RunEval(ctx, trust.EvalRequest{
 		Root: root, Skill: inRoot(opts.skill), Task: inRoot(opts.task),
-		Candidates: opts.candidates, Iterations: opts.iterations, StateDir: state, Model: opts.model,
+		Candidates: opts.candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: opts.model,
 	}, trustAgents)
 	if err != nil {
 		return fmt.Errorf("trust eval: %w; rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", err, root, opts.skill, opts.task)

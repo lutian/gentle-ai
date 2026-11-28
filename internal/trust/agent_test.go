@@ -191,3 +191,23 @@ func TestAddWorktreeRefusesARefThatLooksLikeAnOption(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestClaudeRunnerRecognizesEveryAccountLimitWording(t *testing.T) {
+	for _, message := range []string{
+		"5-hour limit reached ∙ resets 5am",
+		"Opus weekly limit reached",
+		"You’ve hit your limit · resets 3pm",
+		"Claude AI usage limit reached|1764300000",
+	} {
+		runner, _ := fakeClaude(t, `{"type":"result","is_error":true,"result":"`+message+`"}`, 1)
+		if result := runner.Run(context.Background(), AgentRun{Dir: t.TempDir(), Prompt: "x"}); result.Status != AgentLimited {
+			t.Fatalf("%q: result = %#v, want limited", message, result)
+		}
+	}
+}
+
+func TestAddWorktreeNamesTheArgumentItRefuses(t *testing.T) {
+	if err := AddWorktree(context.Background(), t.TempDir(), "-wt", "HEAD"); err == nil || !strings.Contains(err.Error(), "folder -wt must not start with -") {
+		t.Fatalf("err = %v", err)
+	}
+}
