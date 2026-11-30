@@ -538,10 +538,19 @@ func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill 
 }
 
 // installEvalSkill copies the skill folder into the worktree's project
-// skills, with SKILL.md replaced by the version under test.
+// skills, with SKILL.md replaced by the version under test. Claude Code reads
+// .claude/skills. cursor-agent reads .cursor/skills. Both get the same bytes.
 func installEvalSkill(req EvalRequest, name string, skill []byte, worktree string) error {
+	for _, root := range []string{".claude", ".cursor"} {
+		if err := installEvalSkillAt(req, skill, filepath.Join(worktree, root, "skills", name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installEvalSkillAt(req EvalRequest, skill []byte, target string) error {
 	source := req.Skill
-	target := filepath.Join(worktree, ".claude", "skills", name)
 	err := filepath.WalkDir(source, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -563,7 +572,7 @@ func installEvalSkill(req EvalRequest, name string, skill []byte, worktree strin
 		err = copySupportingFiles(req.mergeFrom, target, req.mergeRenames)
 	}
 	if err != nil {
-		return fmt.Errorf("install the skill in %s: %w", worktree, err)
+		return fmt.Errorf("install the skill in %s: %w", target, err)
 	}
 	return os.WriteFile(filepath.Join(target, "SKILL.md"), skill, 0o644)
 }
@@ -576,7 +585,7 @@ func worktreeDiff(ctx context.Context, wt, base string) (string, error) {
 	if out, err := exec.CommandContext(ctx, "git", "-C", wt, "add", "-A").CombinedOutput(); err != nil {
 		return "", fmt.Errorf("stage the work of %s: %v: %s", wt, err, strings.TrimSpace(string(out)))
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", wt, "diff", "--cached", base, "--", ".", ":(exclude).claude/skills").Output()
+	out, err := exec.CommandContext(ctx, "git", "-C", wt, "diff", "--cached", base, "--", ".", ":(exclude).claude/skills", ":(exclude).cursor/skills").Output()
 	if err != nil {
 		return "", fmt.Errorf("diff the work of %s: %v", wt, err)
 	}

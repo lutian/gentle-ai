@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -183,6 +185,168 @@ func TestTrustStopHookIsSilentWhenCursorDidNotComplete(t *testing.T) {
 	}
 	if out, err := runStopHook(t, "cursor", cursorStopPayload(off, "conv-1", "completed", "stop")); err != nil || out != "" {
 		t.Fatalf("trust off: out %q, err %v; want silent", out, err)
+	}
+}
+
+const screenDriver = "version: 1\nenabled: true\ndrivers:\n  - name: web\n    kind: playwright\n    app: web\n    flow: web/e2e/a.spec.ts\n"
+
+func TestTrustStopHookFollowsUpOnCursorUntilTheFlowIsRecorded(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, screenDriver)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+
+	out, err := runStopHook(t, "cursor", cursorStopPayload(root, "conv-record", "completed", "stop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"no video or screenshot",
+		"A text log is not evidence.",
+		"driver web (playwright) has no video or screenshot for this tree",
+		"gentle-ai trust run --cwd " + root,
+		"gentle-ai trust evidence --cwd " + root,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("followup %q, want %q", out, want)
+		}
+	}
+	if strings.Contains(out, `"decision"`) {
+		t.Fatalf("cursor stdout %q, want followup_message only", out)
+	}
+	if claude, err := runStopHook(t, "claude-code", stopPayload(root, "s-record")); err != nil || claude != "" {
+		t.Fatalf("claude stays on trust check: out %q, err %v", claude, err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if again, _ := runStopHook(t, "cursor", cursorStopPayload(root, "conv-record", "completed", "stop")); !strings.Contains(again, "no video or screenshot") {
+			t.Fatalf("follow-up %d: %q", i+2, again)
+		}
+	}
+	if last, err := runStopHook(t, "cursor", cursorStopPayload(root, "conv-record", "completed", "stop")); err != nil || last != "" {
+		t.Fatalf("fourth follow-up: out %q, err %v; want silent", last, err)
+	}
+}
+
+func TestTrustStopHookIsSilentOnCursorWhenTheRunRecordedTheTree(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, screenDriver)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	head := commitAll(t, root, "record the flow")
+	state := gitRun(t, root, "rev-parse", "--git-path", "gentle-ai/trust")
+	if !filepath.IsAbs(state) {
+		state = filepath.Join(root, state)
+	}
+	dir := filepath.Join(state, "runs", "checkout", "20260101T000000.000000000Z")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	video := filepath.Join(dir, "video.webm")
+	shot := filepath.Join(dir, "screen.png")
+	report := `{
+  "schema": "gentle-ai.trust-run/v1",
+  "feature": "checkout",
+  "commit": "` + head + `",
+  "dirty": false,
+  "passed": true,
+  "artifacts": "` + dir + `",
+  "results": [{
+    "name": "web",
+    "kind": "playwright",
+    "passed": true,
+    "artifacts": ["` + video + `", "` + shot + `"],
+    "seconds": 1
+  }]
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "report.json"), []byte(report), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evidence := filepath.Join(state, "evidence", "checkout", "20260101T000000.000000000Z")
+	if err := os.MkdirAll(evidence, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(evidence, "EVIDENCE.md"), []byte("Commit `"+head+"`.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, err := runStopHook(t, "cursor", cursorStopPayload(root, "conv-done", "completed", "stop")); err != nil || out != "" {
+		t.Fatalf("recorded tree: out %q, err %v; want silent", out, err)
+	}
+}
+
+func TestTrustStopHookFollowsUpOnCursorWhenEvidenceIsMissing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, screenDriver)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	head := commitAll(t, root, "record the flow")
+	state := gitRun(t, root, "rev-parse", "--git-path", "gentle-ai/trust")
+	if !filepath.IsAbs(state) {
+		state = filepath.Join(root, state)
+	}
+	dir := filepath.Join(state, "runs", "checkout", "20260101T000000.000000000Z")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	report := `{
+  "schema": "gentle-ai.trust-run/v1",
+  "feature": "checkout",
+  "commit": "` + head + `",
+  "dirty": false,
+  "passed": true,
+  "artifacts": "` + dir + `",
+  "results": [{
+    "name": "web",
+    "kind": "playwright",
+    "passed": true,
+    "artifacts": ["` + filepath.Join(dir, "video.webm") + `"],
+    "seconds": 1
+  }]
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "report.json"), []byte(report), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runStopHook(t, "cursor", cursorStopPayload(root, "conv-evidence", "completed", "stop"))
+	if err != nil || !strings.Contains(out, "trust evidence is missing") || !strings.Contains(out, "feature checkout has no trust evidence") {
+		t.Fatalf("out %q, err %v", out, err)
+	}
+	if claude, err := runStopHook(t, "claude-code", stopPayload(root, "s-evidence")); err != nil || claude != "" {
+		t.Fatalf("claude stays on trust check: out %q, err %v", claude, err)
+	}
+}
+
+func TestTrustSessionHookTellsCursorTheLoopWhenTrustIsOn(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\n")
+	var out bytes.Buffer
+	err := runTrustSessionHook([]string{"session-hook", "--agent", "cursor"}, strings.NewReader(cursorStopPayload(root, "conv-open", "completed", "sessionStart")), &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Context string `json:"additional_context"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("stdout %q: %v", out.String(), err)
+	}
+	for _, want := range []string{"gentle-trust enabled", "trust run", "video and a screenshot", "text log is not evidence", "trust evidence", "trust eval", "cursor-agent"} {
+		if !strings.Contains(got.Context, want) {
+			t.Fatalf("context %q, want %q", got.Context, want)
+		}
+	}
+
+	off := newTrustGitRoot(t)
+	out.Reset()
+	if err := runTrustSessionHook([]string{"session-hook", "--agent", "cursor"}, strings.NewReader(cursorStopPayload(off, "conv-off", "completed", "sessionStart")), &out); err != nil || out.Len() != 0 {
+		t.Fatalf("trust off: out %q, err %v", out.String(), err)
+	}
+	out.Reset()
+	if err := runTrustSessionHook([]string{"session-hook", "--agent", "cursor"}, strings.NewReader(cursorStopPayload(root, "conv-stop", "completed", "stop")), &out); err != nil || out.Len() != 0 {
+		t.Fatalf("stop event: out %q, err %v", out.String(), err)
 	}
 }
 

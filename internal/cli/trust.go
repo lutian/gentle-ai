@@ -41,6 +41,7 @@ USAGE
   gentle-ai trust ci init --cwd <project-root> [--gentle-ai-repo <https-url>]
                          [--gentle-ai-ref <branch-or-tag>] [--force]
   gentle-ai trust stop-hook --agent <claude-code|codex|cursor>
+  gentle-ai trust session-hook --agent cursor
 
 COMMANDS
   init      Create .gentle-ai/trust.yaml and record existing violations in
@@ -95,7 +96,9 @@ COMMANDS
             criterion, and the coordinator revises the skill, for up to 3
             iterations (--iterations). Passes only when every candidate meets
             every criterion; a passing revision is written back to SKILL.md.
-            Runs claude headless (--model); a usage limit pauses the eval
+            Runs claude headless by default (--model, --agent claude-code).
+            Inside Cursor, or with --agent cursor, the same exam runs
+            cursor-agent. A usage limit pauses the eval
             (rerun to resume), and a skill that still fails needs your
             decision. A new skill is first compared with the project's other
             skills: one doing the same or a similar job is merged into the
@@ -107,10 +110,17 @@ COMMANDS
             trust check fails in the payload's project, keeps the agent in
             the loop with the lines to fix. Claude Code and Codex print
             {"decision":"block","reason":...}. Cursor prints
-            {"followup_message":...} only after a completed run. Silent when
-            trust is off, the check passes, every line needs your decision
-            or waits for the usage limit, or the same failure came back 3
-            times in a session
+            {"followup_message":...} only after a completed run. After the
+            check passes, Cursor still follows up while a playwright or
+            android driver has no video or screenshot for this tree. Silent
+            when trust is off, the check passes and those drivers are
+            recorded, every line needs your decision or waits for the usage
+            limit, or the same failure came back 3 times in a session
+  session-hook
+            Cursor sessionStart hook (installed with the trust-loop skill).
+            When the project has trust enabled, prints additional_context
+            that puts the agent in the same development loop Claude Code
+            follows. Silent otherwise. Claude Code and Codex are unchanged
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
@@ -135,7 +145,7 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json] | gentle-ai trust kit <list|show|save|apply> ... | gentle-ai trust ci init --cwd <project-root> ... | gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | gentle-ai trust pr --cwd <project-root> ... | gentle-ai trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | gentle-ai trust stop-hook --agent <claude-code|codex|cursor>"
+const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json] | gentle-ai trust kit <list|show|save|apply> ... | gentle-ai trust ci init --cwd <project-root> ... | gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | gentle-ai trust pr --cwd <project-root> ... | gentle-ai trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | gentle-ai trust stop-hook --agent <claude-code|codex|cursor> | gentle-ai trust session-hook --agent cursor"
 
 type trustOptions struct {
 	json    bool
@@ -201,6 +211,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 	}
 	if args[0] == "stop-hook" {
 		return runTrustStopHook(args, os.Stdin, stdout)
+	}
+	if args[0] == "session-hook" {
+		return runTrustSessionHook(args, os.Stdin, stdout)
 	}
 	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
 		return errors.New(trustUsage)

@@ -371,7 +371,7 @@ The CLI flag `--trust` only marks that workspace trusted for Cursor. Gentle-trus
 
 ### What the loop does
 
-On a completed run, the stop hook sends the failing `trust check` lines back as the next message. The same unchanged failure stops coming back after three times in that session. The hook stays silent when trust is off, the check passes, or a line says `needs your decision`.
+When a Cursor session starts in a project with trust enabled, the session hook puts this loop in the agent's context. On a completed run, the stop hook sends the failing `trust check` lines back as the next message. It also sends the agent back until the drivers have a passing run, a playwright or android driver has a video or screenshot, and a clean tree has `trust evidence`. A text log is not that evidence. The same unchanged failure stops coming back after three times in that session. The hook stays silent when trust is off, the check passes and the screen drivers are already recorded, or a line says `needs your decision`.
 
 A home install covers other local projects. Cloud agents do not read `~/.cursor/hooks.json`. Install into that repository instead:
 
@@ -381,7 +381,7 @@ gentle-ai install --agent cursor --scope workspace --preset custom \
   --skills trust-loop,trust-feedback-loop,trust-feature-map
 ```
 
-`trust eval` runs Claude Code headless. The command list is in [Usage](docs/usage.md).
+`trust eval` runs Claude Code headless. Inside Cursor, the same exam runs cursor-agent. The command list is in [Usage](docs/usage.md).
 
 <div align="right"><a href="#top">Back to top</a></div>
 

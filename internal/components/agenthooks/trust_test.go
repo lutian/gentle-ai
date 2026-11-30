@@ -99,8 +99,13 @@ func TestInstallTrustStopHookWritesCursorStopHook(t *testing.T) {
 	}
 
 	first, err := InstallTrustStopHook(home, adapter)
-	if err != nil || !first.Changed || len(first.Files) != 1 || first.Files[0] != path {
+	rulePath := filepath.Join(home, ".cursor", "rules", "gentle-trust.mdc")
+	if err != nil || !first.Changed || len(first.Files) != 2 || first.Files[0] != path || first.Files[1] != rulePath {
 		t.Fatalf("first = %+v, %v", first, err)
+	}
+	rule, err := os.ReadFile(rulePath)
+	if err != nil || !strings.Contains(string(rule), "alwaysApply: true") || !strings.Contains(string(rule), "A text log is not evidence.") {
+		t.Fatalf("rule %q, err %v", rule, err)
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -125,6 +130,10 @@ func TestInstallTrustStopHookWritesCursorStopHook(t *testing.T) {
 	stop := root.Hooks["stop"]
 	if len(stop) != 2 || stop[0].Command != "echo other" || stop[1].Command != "gentle-ai trust stop-hook --agent cursor" || stop[1].Timeout != 180 {
 		t.Fatalf("stop = %+v", stop)
+	}
+	start := root.Hooks["sessionStart"]
+	if len(start) != 2 || start[0].Command != "echo keep" || start[1].Command != "gentle-ai trust session-hook --agent cursor" {
+		t.Fatalf("sessionStart = %+v", start)
 	}
 
 	before := string(body)

@@ -16,14 +16,14 @@ import (
 	"github.com/gentleman-programming/gentle-ai/v5/internal/trust"
 )
 
-const trustEvalUsage = "usage: gentle-ai trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> [--candidates 1-3] [--iterations 1-3] [--model <model>]"
+const trustEvalUsage = "usage: gentle-ai trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> [--candidates 1-3] [--iterations 1-3] [--model <model>] [--agent claude-code|cursor]"
 
 // trustAgents runs the eval's headless agents; tests replace it.
 var trustAgents trust.AgentRunner = trust.NewClaudeRunner()
 
 type trustEvalOptions struct {
-	cwd, skill, task, model string
-	candidates, iterations  int
+	cwd, skill, task, model, agent string
+	candidates, iterations         int
 }
 
 func parseTrustEvalOptions(args []string) (trustEvalOptions, bool) {
@@ -42,6 +42,11 @@ func parseTrustEvalOptions(args []string) (trustEvalOptions, bool) {
 			opts.task = value
 		case "--model":
 			opts.model = value
+		case "--agent":
+			if value != "claude-code" && value != "cursor" {
+				return opts, false
+			}
+			opts.agent = value
 		case "--candidates", "--iterations":
 			n, err := strconv.Atoi(value)
 			limit := trust.MaxEvalIterations
@@ -99,6 +104,10 @@ func runTrustEval(args []string, stdout io.Writer) error {
 	for _, e := range cfg.SkillEvals {
 		skillTasks[path.Clean(e.Skill)] = inRoot(e.Task)
 	}
+	runner, err := selectTrustEvalRunner(opts.agent, os.Getenv("CURSOR_AGENT"), trustAgents)
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	name := filepath.Base(inRoot(opts.skill))
@@ -106,7 +115,7 @@ func runTrustEval(args []string, stdout io.Writer) error {
 	report, err := trust.RunEval(ctx, trust.EvalRequest{
 		Root: root, Skill: inRoot(opts.skill), Task: inRoot(opts.task),
 		Candidates: opts.candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: opts.model, SkillTasks: skillTasks,
-	}, trustAgents)
+	}, runner)
 	if err != nil {
 		return fmt.Errorf("trust eval: %w; rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", err, root, opts.skill, opts.task)
 	}
@@ -143,5 +152,26 @@ func runTrustEval(args []string, stdout io.Writer) error {
 	default:
 		_, _ = fmt.Fprintf(stdout, "%s\n", report.Detail)
 		return fmt.Errorf("trust eval: %s needs your decision: it still failed after %s; change the skill or the task and rerun 'gentle-ai trust eval --cwd %s --skill %s --task %s'", name, plural(report.Iterations, "iteration"), root, opts.skill, opts.task)
+	}
+}
+
+// selectTrustEvalRunner keeps the Claude Code exam unless the caller asks
+// for cursor, or this process is itself cursor-agent and nobody replaced
+// the default runner. Codex is unchanged: it keeps the Claude Code exam.
+func selectTrustEvalRunner(explicit, cursorAgent string, fallback trust.AgentRunner) (trust.AgentRunner, error) {
+	switch explicit {
+	case "":
+		if cursorAgent == "1" {
+			if _, ok := fallback.(*trust.ClaudeRunner); ok {
+				return trust.NewCursorRunner(), nil
+			}
+		}
+		return fallback, nil
+	case "claude-code":
+		return trust.NewClaudeRunner(), nil
+	case "cursor":
+		return trust.NewCursorRunner(), nil
+	default:
+		return nil, errors.New(trustEvalUsage)
 	}
 }

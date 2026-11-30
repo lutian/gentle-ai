@@ -15,6 +15,7 @@ import (
 	"github.com/gentleman-programming/gentle-ai/v5/internal/components/agenthooks"
 	"github.com/gentleman-programming/gentle-ai/v5/internal/components/filemerge"
 	"github.com/gentleman-programming/gentle-ai/v5/internal/model"
+	"github.com/gentleman-programming/gentle-ai/v5/internal/trust"
 )
 
 const trustStopHookStateSchema = "gentle-ai.trust-stop-hook/v1"
@@ -91,7 +92,16 @@ func runCursorTrustStopHook(payload trustStopHookPayload, stdout io.Writer) erro
 	if len(payload.WorkspaceRoots) == 0 || strings.TrimSpace(payload.WorkspaceRoots[0]) == "" {
 		return nil
 	}
-	reason, err := trustStopHookReason(payload.WorkspaceRoots[0], payload.ConversationID, payload.LoopCount > 0)
+	root := payload.WorkspaceRoots[0]
+	sessionID := payload.ConversationID
+	looping := payload.LoopCount > 0
+	reason, err := trustStopHookReason(root, sessionID, looping)
+	if err != nil {
+		return err
+	}
+	if reason == "" {
+		reason, err = cursorDeliveryGap(root, sessionID, looping)
+	}
 	if err != nil || reason == "" {
 		return err
 	}
@@ -139,28 +149,168 @@ func trustStopHookReason(cwd, sessionID string, stopHookActive bool) (string, er
 		blocks = []string{checkErr.Error()}
 	}
 
-	failure := sha256.Sum256([]byte(strings.Join(blocks, "\n")))
+	reason := fmt.Sprintf("gentle-trust: 'gentle-ai trust check --cwd %s' still fails. Do not stop yet: fix every line below with the command it gives (follow the trust-loop skill), rerun the check, and finish only when it passes or a line says needs your decision.\n\n%s", root, strings.Join(blocks, "\n"))
+	return trustStopHookHold(stopHookActive, persist, statePath, reason)
+}
+
+// cursorDeliveryGap holds a Cursor agent in the loop after trust check
+// passes, until the drivers have a passing run for this tree, screen drivers
+// have a video or screenshot, and a clean tree has trust evidence. Claude
+// Code and Codex stay on trust check alone.
+func cursorDeliveryGap(cwd, sessionID string, stopHookActive bool) (string, error) {
+	top, err := gitShowTopLevel(cwd)
+	if err != nil {
+		return "", nil
+	}
+	root, err := filepath.EvalSymlinks(top)
+	if err != nil {
+		return "", nil
+	}
+	cfg, found, err := trust.Load(root)
+	if err != nil || !found || !cfg.Enabled {
+		return "", nil
+	}
+	if len(cfg.Drivers) == 0 {
+		return "", nil
+	}
+	var screen []trust.DriverSpec
+	for _, spec := range cfg.Drivers {
+		if trust.NeedsRecording(spec.Kind) {
+			screen = append(screen, spec)
+		}
+	}
+	head, _ := gitOutput(root, "rev-parse", "HEAD")
+	head = strings.TrimSpace(head)
+	status, statusErr := gitOutput(root, "status", "--porcelain")
+	dirty := statusErr != nil || strings.TrimSpace(status) != ""
+	statePath, persist := trustStopHookStatePath(sessionID + "-delivery")
+	covering := cursorCoveringFeatures(root, head, dirty, screen)
+	if len(covering) > 0 && !dirty && cursorEvidenceCovers(root, covering, head) {
+		if persist {
+			_ = os.Remove(statePath)
+		}
+		return "", nil
+	}
+	var reason string
+	if len(covering) == 0 {
+		var missing []string
+		for _, spec := range cfg.Drivers {
+			if trust.NeedsRecording(spec.Kind) {
+				missing = append(missing, fmt.Sprintf("driver %s (%s) has no video or screenshot for this tree", spec.Name, spec.Kind))
+			} else {
+				missing = append(missing, fmt.Sprintf("driver %s (%s) has no passing trust run for this tree", spec.Name, spec.Kind))
+			}
+		}
+		reason = fmt.Sprintf("gentle-trust: this tree has no passing trust run. Do not stop. Follow the trust-loop and trust-feedback-loop skills. Run 'gentle-ai trust run --cwd %s --feature <name>' until it passes. A playwright or android driver leaves a video and a screenshot. A text log is not evidence. Then run 'gentle-ai trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'.\n\n%s", root, root, strings.Join(missing, "\n"))
+	} else if dirty {
+		reason = fmt.Sprintf("gentle-trust: the trust run recorded uncommitted changes. Commit them, rerun 'gentle-ai trust run --cwd %s --feature <name>' on that commit, then 'gentle-ai trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'. A text log is not evidence.", root, root)
+	} else {
+		var missing []string
+		for _, feature := range covering {
+			if !evidenceCoversFeature(root, feature, head) {
+				missing = append(missing, fmt.Sprintf("feature %s has no trust evidence for %s", feature, head))
+			}
+		}
+		reason = fmt.Sprintf("gentle-trust: the trust run passed and trust evidence is missing. Do not stop. Run 'gentle-ai trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'.\n\n%s", root, strings.Join(missing, "\n"))
+	}
+	return trustStopHookHold(stopHookActive, persist, statePath, reason)
+}
+
+func cursorCoveringFeatures(root, head string, dirty bool, screen []trust.DriverSpec) []string {
+	state, err := trustStateDir(root)
+	if err != nil {
+		return nil
+	}
+	features, err := os.ReadDir(filepath.Join(state, "runs"))
+	if err != nil {
+		return nil
+	}
+	var covering []string
+	for _, feature := range features {
+		if !feature.IsDir() {
+			continue
+		}
+		report, _, err := latestTrustRun(root, feature.Name())
+		if err != nil || report.Schema == "" {
+			continue
+		}
+		if report.Passed && !report.Interrupted && report.Commit == head && report.Dirty == dirty && screenRecorded(report, screen) {
+			covering = append(covering, feature.Name())
+		}
+	}
+	return covering
+}
+
+func cursorEvidenceCovers(root string, features []string, commit string) bool {
+	for _, feature := range features {
+		if !evidenceCoversFeature(root, feature, commit) {
+			return false
+		}
+	}
+	return true
+}
+
+func evidenceCoversFeature(root, feature, commit string) bool {
+	if commit == "" {
+		return false
+	}
+	state, err := trustStateDir(root)
+	if err != nil {
+		return false
+	}
+	found := false
+	_ = filepath.WalkDir(filepath.Join(state, "evidence", feature), func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || entry.Name() != "EVIDENCE.md" {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(content), commit) {
+			found = true
+			return os.ErrExist
+		}
+		return nil
+	})
+	return found
+}
+
+func screenRecorded(report trustRunReport, screen []trust.DriverSpec) bool {
+	got := map[string]trust.DriverResult{}
+	for _, result := range report.Results {
+		got[result.Name] = result
+	}
+	for _, spec := range screen {
+		result, ok := got[spec.Name]
+		if !ok || !result.Passed || len(trustRecordings(result)) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// trustStopHookHold repeats one reason at most trustStopHookMaxRepeats times
+// per session, then lets the agent stop and report it.
+func trustStopHookHold(stopHookActive, persist bool, statePath, reason string) (string, error) {
+	failure := sha256.Sum256([]byte(reason))
 	if !persist {
 		if stopHookActive {
 			return "", nil
 		}
-	} else {
-		state := readTrustStopHookState(statePath)
-		if state.Failure == hex.EncodeToString(failure[:]) {
-			state.Repeats++
-		} else {
-			state = trustStopHookState{Failure: hex.EncodeToString(failure[:]), Repeats: 1}
-		}
-		if state.Repeats > trustStopHookMaxRepeats {
-			return "", nil
-		}
-		state.Schema = trustStopHookStateSchema
-		if err := writeTrustStopHookState(statePath, state); err != nil {
-			return "", err
-		}
+		return reason, nil
 	}
-
-	reason := fmt.Sprintf("gentle-trust: 'gentle-ai trust check --cwd %s' still fails. Do not stop yet: fix every line below with the command it gives (follow the trust-loop skill), rerun the check, and finish only when it passes or a line says needs your decision.\n\n%s", root, strings.Join(blocks, "\n"))
+	state := readTrustStopHookState(statePath)
+	sum := hex.EncodeToString(failure[:])
+	if state.Failure == sum {
+		state.Repeats++
+	} else {
+		state = trustStopHookState{Failure: sum, Repeats: 1}
+	}
+	if state.Repeats > trustStopHookMaxRepeats {
+		return "", nil
+	}
+	state.Schema = trustStopHookStateSchema
+	if err := writeTrustStopHookState(statePath, state); err != nil {
+		return "", err
+	}
 	return reason, nil
 }
 

@@ -54,6 +54,43 @@ func evalProject(t *testing.T) string {
 	return root
 }
 
+func TestSelectTrustEvalRunnerKeepsClaudeUnlessCursorIsAsked(t *testing.T) {
+	fallback := trust.NewClaudeRunner()
+	got, err := selectTrustEvalRunner("", "", fallback)
+	if err != nil || got != fallback {
+		t.Fatalf("default = %T, %v; want the Claude runner already in use", got, err)
+	}
+	fake := &cliAgents{}
+	got, err = selectTrustEvalRunner("", "1", fake)
+	if err != nil || got != fake {
+		t.Fatalf("replaced runner = %T, %v; want it kept", got, err)
+	}
+	got, err = selectTrustEvalRunner("", "1", fallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.(*trust.CursorRunner); !ok {
+		t.Fatalf("inside Cursor = %T, want *CursorRunner", got)
+	}
+	got, err = selectTrustEvalRunner("claude-code", "1", fallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.(*trust.ClaudeRunner); !ok {
+		t.Fatalf("--agent claude-code = %T, want *ClaudeRunner", got)
+	}
+	got, err = selectTrustEvalRunner("cursor", "", fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.(*trust.CursorRunner); !ok {
+		t.Fatalf("--agent cursor = %T, want *CursorRunner", got)
+	}
+	if _, err := selectTrustEvalRunner("codex", "", fallback); err == nil {
+		t.Fatal("--agent codex was accepted; the Codex exam stays the Claude one")
+	}
+}
+
 func TestRunTrustEvalReportsAPassingSkill(t *testing.T) {
 	root := evalProject(t)
 	agents := &cliAgents{judgePass: true}

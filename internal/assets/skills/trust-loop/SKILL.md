@@ -38,12 +38,12 @@ Never make a block go away by weakening the guard: do not disable a rule, raise 
    | `skill-unproven` | run the `gentle-ai trust eval` command the message gives, then commit the skill and `.gentle-ai/evals/<skill>.json` |
 
 4. When `trust check` is clean, prove the feature with `trust-feedback-loop`: `gentle-ai trust env up --cwd <project-root> --feature <name>`, `gentle-ai trust run --cwd <project-root> --feature <name>`, and fix the code until every driver passes.
-5. Run `gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"`. Each missing part it lists is another block: fix it and rerun.
+5. Run `gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"`. Each missing part it lists is another block: fix it and rerun. A playwright or android driver leaves a video and a screenshot; a text log is not evidence. On Cursor, the stop hook sends you back until that recording exists for the current tree.
 6. Commit, push the feature branch (never the default branch), and run `gentle-ai trust pr --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"`. Never merge: merging is the user's step.
 
 ## When a Bug Repeats
 
-A bug found while validating is a lesson for the next task. Write it as a skill, and add its folder and the task that reproduces the bug to `skill_evals` in `.gentle-ai/trust.yaml`. Then run `gentle-ai trust eval`. If the new skill does the same job as an existing one, the eval merges it into that skill and proves the merge on both tasks. You do not choose.
+A bug found while validating is a lesson for the next task. Write it as a skill, and add its folder and the task that reproduces the bug to `skill_evals` in `.gentle-ai/trust.yaml`. Then run `gentle-ai trust eval`. Inside Cursor that exam runs cursor-agent; Claude Code keeps running it headless. If the new skill does the same job as an existing one, the eval merges it into that skill and proves the merge on both tasks. You do not choose.
 
 ## Commands
 

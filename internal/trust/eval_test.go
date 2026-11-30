@@ -56,6 +56,10 @@ func (s *scriptedAgents) Run(_ context.Context, run AgentRun) AgentResult {
 			}
 		}
 		skill, _ := os.ReadFile(filepath.Join(run.Dir, ".claude", "skills", "fix-bugs", "SKILL.md"))
+		cursorSkill, _ := os.ReadFile(filepath.Join(run.Dir, ".cursor", "skills", "fix-bugs", "SKILL.md"))
+		if string(cursorSkill) != string(skill) {
+			return AgentResult{Status: AgentFailed, Reason: "cursor-agent skill copy missing"}
+		}
 		s.skillsSeen = append(s.skillsSeen, string(skill))
 		_ = os.WriteFile(filepath.Join(run.Dir, "fix_test.go"), []byte("package x // candidate work\n"), 0o644)
 		return AgentResult{Status: AgentDone, Output: "wrote the test and the fix"}
@@ -132,7 +136,7 @@ func TestRunEvalPassesWhenEveryCandidateMeetsEveryCriterion(t *testing.T) {
 			t.Fatalf("judge prompt misses %q:\n%s", want, judge)
 		}
 	}
-	if strings.Contains(judge, ".claude/skills") {
+	if strings.Contains(judge, ".claude/skills") || strings.Contains(judge, ".cursor/skills") {
 		t.Fatalf("the installed skill leaked into the candidate diff:\n%s", judge)
 	}
 	record, found, err := ReadEvalRecord(evalRequest(repo, skill).RecordDir, "fix-bugs")
