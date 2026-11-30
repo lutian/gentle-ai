@@ -24,10 +24,14 @@ const trustStopHookStateSchema = "gentle-ai.trust-stop-hook/v1"
 const trustStopHookMaxRepeats = 3
 
 type trustStopHookPayload struct {
-	SessionID      string `json:"session_id"`
-	Cwd            string `json:"cwd"`
-	HookEventName  string `json:"hook_event_name"`
-	StopHookActive bool   `json:"stop_hook_active"`
+	SessionID      string   `json:"session_id"`
+	ConversationID string   `json:"conversation_id"`
+	Cwd            string   `json:"cwd"`
+	WorkspaceRoots []string `json:"workspace_roots"`
+	HookEventName  string   `json:"hook_event_name"`
+	StopHookActive bool     `json:"stop_hook_active"`
+	Status         string   `json:"status"`
+	LoopCount      int      `json:"loop_count"`
 }
 
 type trustStopHookState struct {
@@ -38,14 +42,15 @@ type trustStopHookState struct {
 
 // runTrustStopHook is the Stop hook of gentle-trust's loop: while the
 // project's `gentle-ai trust check` fails with a block an agent can fix, it
-// prints one {"decision":"block"} object whose reason lists the blocks, so
-// the agent goes on instead of stopping. It is silent when trust is off, the
-// check passes, every block needs a person (a needs-your-decision eval or a
-// usage-limit pause), or the same failure came back three times in a row.
+// tells the agent to go on. Claude Code and Codex print one
+// {"decision":"block"} object. Cursor prints {"followup_message"} and only
+// after a completed run. It is silent when trust is off, the check passes,
+// every block needs a person (a needs-your-decision eval or a usage-limit
+// pause), or the same failure came back three times in a row.
 func runTrustStopHook(args []string, stdin io.Reader, stdout io.Writer) error {
-	if len(args) != 3 || args[1] != "--agent" || (args[2] != "claude-code" && args[2] != "codex") {
+	if len(args) != 3 || args[1] != "--agent" || !knownTrustStopHookAgent(args[2]) {
 		// refusal:by-design operator-knowledge: only the installer knows which runtime runs the hook; install writes the exact command.
-		return fmt.Errorf("trust stop-hook: --agent must be claude-code or codex")
+		return fmt.Errorf("trust stop-hook: --agent must be claude-code, codex, or cursor")
 	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxReviewStopHookPayloadBytes))
 	if err != nil {
@@ -55,26 +60,69 @@ func runTrustStopHook(args []string, stdin io.Reader, stdout io.Writer) error {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return fmt.Errorf("trust stop-hook: decode hook payload: %w", err)
 	}
+	if args[2] == "cursor" {
+		return runCursorTrustStopHook(payload, stdout)
+	}
 	if payload.HookEventName != "Stop" || strings.TrimSpace(payload.Cwd) == "" {
 		return nil
 	}
-	top, err := gitShowTopLevel(payload.Cwd)
+	reason, err := trustStopHookReason(payload.Cwd, payload.SessionID, payload.StopHookActive)
+	if err != nil || reason == "" {
+		return err
+	}
+	encoded, err := json.Marshal(map[string]string{"decision": "block", "reason": reason})
 	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, string(encoded))
+	return err
+}
+
+func knownTrustStopHookAgent(agent string) bool {
+	return agent == "claude-code" || agent == "codex" || agent == "cursor"
+}
+
+// runCursorTrustStopHook follows Cursor's stop hook: a follow-up is submitted
+// only when the run completed. Aborted and errored runs stay silent.
+func runCursorTrustStopHook(payload trustStopHookPayload, stdout io.Writer) error {
+	if (payload.HookEventName != "stop" && payload.HookEventName != "Stop") || payload.Status != "completed" {
 		return nil
+	}
+	if len(payload.WorkspaceRoots) == 0 || strings.TrimSpace(payload.WorkspaceRoots[0]) == "" {
+		return nil
+	}
+	reason, err := trustStopHookReason(payload.WorkspaceRoots[0], payload.ConversationID, payload.LoopCount > 0)
+	if err != nil || reason == "" {
+		return err
+	}
+	encoded, err := json.Marshal(map[string]string{"followup_message": reason})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, string(encoded))
+	return err
+}
+
+// trustStopHookReason returns the text that sends the agent back into the
+// loop, or empty when the hook must stay silent.
+func trustStopHookReason(cwd, sessionID string, stopHookActive bool) (string, error) {
+	top, err := gitShowTopLevel(cwd)
+	if err != nil {
+		return "", nil
 	}
 	root, err := filepath.EvalSymlinks(top)
 	if err != nil {
-		return nil
+		return "", nil
 	}
 
 	var out bytes.Buffer
 	checkErr := runTrustCheck(root, trustOptions{}, &out)
-	statePath, persist := trustStopHookStatePath(payload.SessionID)
+	statePath, persist := trustStopHookStatePath(sessionID)
 	if checkErr == nil {
 		if persist {
 			_ = os.Remove(statePath)
 		}
-		return nil
+		return "", nil
 	}
 
 	var blocks []string
@@ -86,15 +134,15 @@ func runTrustStopHook(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	if len(blocks) == 0 {
 		if strings.TrimSpace(out.String()) != "" {
-			return nil
+			return "", nil
 		}
 		blocks = []string{checkErr.Error()}
 	}
 
 	failure := sha256.Sum256([]byte(strings.Join(blocks, "\n")))
 	if !persist {
-		if payload.StopHookActive {
-			return nil
+		if stopHookActive {
+			return "", nil
 		}
 	} else {
 		state := readTrustStopHookState(statePath)
@@ -104,21 +152,16 @@ func runTrustStopHook(args []string, stdin io.Reader, stdout io.Writer) error {
 			state = trustStopHookState{Failure: hex.EncodeToString(failure[:]), Repeats: 1}
 		}
 		if state.Repeats > trustStopHookMaxRepeats {
-			return nil
+			return "", nil
 		}
 		state.Schema = trustStopHookStateSchema
 		if err := writeTrustStopHookState(statePath, state); err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	reason := fmt.Sprintf("gentle-trust: 'gentle-ai trust check --cwd %s' still fails. Do not stop yet: fix every line below with the command it gives (follow the trust-loop skill), rerun the check, and finish only when it passes or a line says needs your decision.\n\n%s", root, strings.Join(blocks, "\n"))
-	encoded, err := json.Marshal(map[string]string{"decision": "block", "reason": reason})
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(stdout, string(encoded))
-	return err
+	return reason, nil
 }
 
 func trustStopHookStatePath(sessionID string) (string, bool) {

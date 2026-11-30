@@ -40,7 +40,7 @@ USAGE
                     [--base-ref <ref>]
   gentle-ai trust ci init --cwd <project-root> [--gentle-ai-repo <https-url>]
                          [--gentle-ai-ref <branch-or-tag>] [--force]
-  gentle-ai trust stop-hook --agent <claude-code|codex>
+  gentle-ai trust stop-hook --agent <claude-code|codex|cursor>
 
 COMMANDS
   init      Create .gentle-ai/trust.yaml and record existing violations in
@@ -102,12 +102,15 @@ COMMANDS
             existing skill, the merge is proven, and the new folder is
             removed; a taken name gets a free one. Candidates run Bash as
             your user: evaluate only skills you trust
-  stop-hook Claude Code and Codex Stop hook (installed with the trust-loop
-            skill): reads the hook payload on stdin and, while trust check
-            fails in the payload's project, blocks the stop with the lines
-            to fix. Silent when trust is off, the check passes, every line
-            needs your decision or waits for the usage limit, or the same
-            failure came back 3 times in a session
+  stop-hook Claude Code, Codex, and Cursor stop hook (installed with the
+            trust-loop skill): reads the hook payload on stdin and, while
+            trust check fails in the payload's project, keeps the agent in
+            the loop with the lines to fix. Claude Code and Codex print
+            {"decision":"block","reason":...}. Cursor prints
+            {"followup_message":...} only after a completed run. Silent when
+            trust is off, the check passes, every line needs your decision
+            or waits for the usage limit, or the same failure came back 3
+            times in a session
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
@@ -132,7 +135,7 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json] | gentle-ai trust kit <list|show|save|apply> ... | gentle-ai trust ci init --cwd <project-root> ... | gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | gentle-ai trust pr --cwd <project-root> ... | gentle-ai trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | gentle-ai trust stop-hook --agent <claude-code|codex>"
+const trustUsage = "usage: gentle-ai trust <init|status> --cwd <project-root> | gentle-ai trust check --cwd <project-root> [--base-ref <ref>] [--json] | gentle-ai trust baseline --cwd <project-root> --tighten | gentle-ai trust hooks <install|uninstall> --cwd <project-root> | gentle-ai trust pre-push --cwd <project-root> [--remote <name>] | gentle-ai trust env <up|down> --cwd <project-root> --feature <name> | gentle-ai trust run --cwd <project-root> --feature <name> [--json] | gentle-ai trust kit <list|show|save|apply> ... | gentle-ai trust ci init --cwd <project-root> ... | gentle-ai trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | gentle-ai trust pr --cwd <project-root> ... | gentle-ai trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | gentle-ai trust stop-hook --agent <claude-code|codex|cursor>"
 
 type trustOptions struct {
 	json    bool

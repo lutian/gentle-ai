@@ -3,6 +3,8 @@ package agenthooks
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gentleman-programming/gentle-ai/v5/internal/agents"
@@ -81,8 +83,60 @@ func TestInstallTrustStopHookKeepsTheOtherStopHooks(t *testing.T) {
 	}
 }
 
-func TestInstallTrustStopHookSkipsAgentsWithoutStopHooks(t *testing.T) {
+func TestInstallTrustStopHookWritesCursorStopHook(t *testing.T) {
+	home := t.TempDir()
 	adapter, err := agents.NewAdapter(model.AgentCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".cursor", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existing := []byte("{\n  \"version\": 1,\n  \"hooks\": {\n    \"sessionStart\": [{ \"command\": \"echo keep\" }],\n    \"stop\": [{ \"command\": \"echo other\", \"timeout\": 10 }]\n  }\n}\n")
+	if err := os.WriteFile(path, existing, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := InstallTrustStopHook(home, adapter)
+	if err != nil || !first.Changed || len(first.Files) != 1 || first.Files[0] != path {
+		t.Fatalf("first = %+v, %v", first, err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "\"loop_limit\": null") {
+		t.Fatalf("hooks.json = %s, want loop_limit null", body)
+	}
+	var root struct {
+		Version float64 `json:"version"`
+		Hooks   map[string][]struct {
+			Command string  `json:"command"`
+			Timeout float64 `json:"timeout"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(body, &root); err != nil {
+		t.Fatal(err)
+	}
+	if root.Version != 1 || root.Hooks["sessionStart"][0].Command != "echo keep" {
+		t.Fatalf("root = %+v, want version 1 and the other hook kept", root)
+	}
+	stop := root.Hooks["stop"]
+	if len(stop) != 2 || stop[0].Command != "echo other" || stop[1].Command != "gentle-ai trust stop-hook --agent cursor" || stop[1].Timeout != 180 {
+		t.Fatalf("stop = %+v", stop)
+	}
+
+	before := string(body)
+	second, err := InstallTrustStopHook(home, adapter)
+	after, readErr := os.ReadFile(path)
+	if err != nil || readErr != nil || second.Changed || string(after) != before {
+		t.Fatalf("second = %+v, %v; want unchanged", second, err)
+	}
+}
+
+func TestInstallTrustStopHookSkipsAgentsWithoutStopHooks(t *testing.T) {
+	adapter, err := agents.NewAdapter(model.AgentOpenCode)
 	if err != nil {
 		t.Fatal(err)
 	}

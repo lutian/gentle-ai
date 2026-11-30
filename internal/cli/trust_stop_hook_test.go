@@ -111,8 +111,83 @@ func TestTrustStopHookGivesUpAfterTheSameFailureThreeTimes(t *testing.T) {
 	}
 }
 
+func cursorStopPayload(root, conversation, status, event string) string {
+	encoded, _ := json.Marshal(map[string]any{
+		"conversation_id": conversation,
+		"hook_event_name": event,
+		"workspace_roots": []string{root},
+		"status":          status,
+		"loop_count":      0,
+	})
+	return string(encoded)
+}
+
+func TestTrustStopHookFollowsUpOnCursorWhenTheCheckFails(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\n")
+	writeProjectFile(t, root, "web/a.ts", "const a = 1 // why\n")
+
+	for _, event := range []string{"stop", "Stop"} {
+		out, err := runStopHook(t, "cursor", cursorStopPayload(root, "conv-"+event, "completed", event))
+		if err != nil {
+			t.Fatalf("%s: err = %v", event, err)
+		}
+		var follow struct {
+			Followup string `json:"followup_message"`
+		}
+		if err := json.Unmarshal([]byte(out), &follow); err != nil {
+			t.Fatalf("%s: stdout %q is not one JSON object: %v", event, out, err)
+		}
+		if strings.Contains(out, `"decision"`) || follow.Followup == "" {
+			t.Fatalf("%s: stdout %q, want followup_message and no decision", event, out)
+		}
+		for _, want := range []string{
+			"gentle-trust: 'gentle-ai trust check --cwd " + root + "' still fails",
+			"web/a.ts:1 no-code-comments:",
+			"trust-loop",
+		} {
+			if !strings.Contains(follow.Followup, want) {
+				t.Fatalf("%s: followup %q, want %q", event, follow.Followup, want)
+			}
+		}
+	}
+
+	for i := 1; i <= 2; i++ {
+		if out, _ := runStopHook(t, "cursor", cursorStopPayload(root, "conv-stop", "completed", "stop")); !strings.Contains(out, `"followup_message"`) {
+			t.Fatalf("cursor stop %d: out %q, want a follow-up", i+1, out)
+		}
+	}
+	if out, err := runStopHook(t, "cursor", cursorStopPayload(root, "conv-stop", "completed", "stop")); err != nil || out != "" {
+		t.Fatalf("cursor stop 4 with the same failure: out %q, err %v; want silent", out, err)
+	}
+}
+
+func TestTrustStopHookIsSilentWhenCursorDidNotComplete(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\n")
+	writeProjectFile(t, root, "web/a.ts", "const a = 1 // why\n")
+	off := newTrustGitRoot(t)
+	writeProjectFile(t, off, "web/a.ts", "const a = 1 // why\n")
+
+	for _, status := range []string{"aborted", "error"} {
+		out, err := runStopHook(t, "cursor", cursorStopPayload(root, "conv-1", status, "stop"))
+		if err != nil || out != "" {
+			t.Fatalf("%s: out %q, err %v; want silent", status, out, err)
+		}
+	}
+	empty, _ := json.Marshal(map[string]any{"conversation_id": "conv-1", "hook_event_name": "stop", "workspace_roots": []string{}, "status": "completed"})
+	if out, err := runStopHook(t, "cursor", string(empty)); err != nil || out != "" {
+		t.Fatalf("empty workspace: out %q, err %v; want silent", out, err)
+	}
+	if out, err := runStopHook(t, "cursor", cursorStopPayload(off, "conv-1", "completed", "stop")); err != nil || out != "" {
+		t.Fatalf("trust off: out %q, err %v; want silent", out, err)
+	}
+}
+
 func TestTrustStopHookRejectsAnUnknownAgent(t *testing.T) {
-	if _, err := runStopHook(t, "cursor", stopPayload(t.TempDir(), "s1")); err == nil || !strings.Contains(err.Error(), "--agent must be claude-code or codex") {
+	if _, err := runStopHook(t, "opencode", stopPayload(t.TempDir(), "s1")); err == nil || !strings.Contains(err.Error(), "--agent must be claude-code, codex, or cursor") {
 		t.Fatalf("err = %v", err)
 	}
 }

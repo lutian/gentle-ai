@@ -311,7 +311,77 @@ If `doctor` cannot read `state.json`, inspect the reported file and parent direc
 
 Then use your agent normally. Your configs are snapshotted before every write, and **Gentle-AI never installs an AI agent for you** — it configures what you already have.
 
+The Homebrew and curl installs above track upstream Gentle-AI. This fork's trust layer for Cursor Agent is separate: [Gentle Trust with Cursor Agent](#gentle-trust-with-cursor-agent).
+
 > **Beta channel and per-distro prerequisites: [Quickstart →](docs/quickstart.md) · Signature verification: [Release signing →](docs/release-signing.md#user-verification)**
+
+<div align="right"><a href="#top">Back to top</a></div>
+
+<div align="center"><img src="docs/assets/brand/rose.png" width="28" alt="" /></div>
+
+## Gentle Trust with Cursor Agent
+
+Cursor Agent stays in the loop while `gentle-ai trust check` fails with something it can fix. `agent` and `cursor-agent` are the same CLI. Gentle-AI does not install that CLI.
+
+### Install
+
+Build this repository. `go install` of the module path builds upstream Gentle-AI, so the trust layer is missing from that binary. The stop hook runs `gentle-ai` from `PATH`. `~/.local/bin` is the same directory as `agent` on a typical Cursor CLI install.
+
+```bash
+# from this repository; Go 1.25.10+
+go build -o "$HOME/.local/bin/gentle-ai" ./cmd/gentle-ai
+
+# once per machine: skills in ~/.cursor/skills and the stop hook in ~/.cursor/hooks.json
+gentle-ai install --agent cursor --preset custom \
+  --component skills \
+  --skills trust-loop,trust-feedback-loop,trust-feature-map
+```
+
+Sign in once if the CLI has no session yet:
+
+```bash
+agent login
+```
+
+### Run it in another project
+
+Each project opts in on its own. Without `.gentle-ai/trust.yaml` and `enabled: true`, the hook stays silent.
+
+```bash
+cd /path/to/other-project
+gentle-ai trust init --cwd .
+gentle-ai trust hooks install --cwd .
+
+agent
+```
+
+`trust hooks install` adds the git `pre-commit` and `pre-push` checks. The agent session is either interactive, as above, or one shot:
+
+```bash
+agent -p "Deliver the task. Follow the trust-loop skill."
+```
+
+From another directory, point the CLI at the project:
+
+```bash
+agent --workspace /path/to/other-project
+```
+
+The CLI flag `--trust` only marks that workspace trusted for Cursor. Gentle-trust turns on through `trust init`.
+
+### What the loop does
+
+On a completed run, the stop hook sends the failing `trust check` lines back as the next message. The same unchanged failure stops coming back after three times in that session. The hook stays silent when trust is off, the check passes, or a line says `needs your decision`.
+
+A home install covers other local projects. Cloud agents do not read `~/.cursor/hooks.json`. Install into that repository instead:
+
+```bash
+gentle-ai install --agent cursor --scope workspace --preset custom \
+  --component skills \
+  --skills trust-loop,trust-feedback-loop,trust-feature-map
+```
+
+`trust eval` runs Claude Code headless. The command list is in [Usage](docs/usage.md).
 
 <div align="right"><a href="#top">Back to top</a></div>
 
@@ -323,6 +393,7 @@ Then use your agent normally. Your configs are snapshotted before every write, a
 | :--- | :--- |
 | **[Intended Usage](docs/intended-usage.md)** | The mental model. If you read one page, read this one. |
 | **[Quickstart](docs/quickstart.md)** · **[Usage](docs/usage.md)** | Install, prerequisites, every CLI command and flag |
+| **[Cursor Agent + gentle-trust](#gentle-trust-with-cursor-agent)** | Build this fork, install the Cursor hook, run `agent` in another project |
 | **[Agents](docs/agents.md)** | Feature matrix and per-agent notes for all 17 |
 | **[ODD](docs/usage.md#organic-driven-development-odd)** · **[Routing](docs/trigger-rules.md)** | Everyday direct and delegated work |
 | **[Review](docs/review-integration.md)** · **[Architecture](docs/architecture/organic-rdd.md)** | The RDD contract, lifecycle and threat model |
